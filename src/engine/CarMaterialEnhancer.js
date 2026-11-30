@@ -705,4 +705,39 @@ export class CarMaterialEnhancer {
       });
     }
   }
+
+  applyAudioPulse(audioFrame = null) {
+    if (!audioFrame) {
+      this.resetAudioPulse();
+      return;
+    }
+    const sub = audioFrame.subBass || 0;
+    const treb = audioFrame.treble || 0;
+    const beat = audioFrame.beatImpulse || 0;
+
+    if (this.headlightsActive) {
+      this.lightMaterials.forEach(({ mat, isRear }) => {
+        mat.emissiveIntensity = isRear
+          ? 0.95 + sub * 2.2 + beat * 2.4
+          : 1.1 + treb * 1.4 + beat * 1.6;
+      });
+    }
+
+    if (this.underglowLight && this.underglowActive) {
+      this.underglowLight.traverse((child) => {
+        if (child.isPointLight) {
+          child.intensity = 1.2 + sub * 2.6 + beat * 2.8;
+        }
+      });
+    }
+  }
+
+  resetAudioPulse() {
+    this.setHeadlights(this.headlightsActive);
+    if (this.underglowLight) {
+      this.underglowLight.traverse((child) => {
+        if (child.isPointLight) child.intensity = 1.2;
+      });
+    }
+  }
 }

@@ -4,6 +4,11 @@ import {
   createSkyGradientTexture,
   getEnvironmentSceneForSceneId,
 } from './StudioEnvironment.js';
+import {
+  AtmosphereSystem,
+  computeSolarAtmosphereColors,
+  kelvinToSRGBHex,
+} from './AtmosphereSystem.js';
 import { isMobileDevice } from './device.js';
 
 /**
@@ -645,6 +650,7 @@ export class LightingRig {
 
     this.state = {
       keyColor: '#ffffff',
+      keyKelvin: 5600,
       keyIntensity: 1.8,
       keyAzimuth: 45,
       keyElevation: 48,
@@ -652,11 +658,17 @@ export class LightingRig {
       fillIntensity: 0.7,
       rimColor: '#f8fafc',
       rimIntensity: 1.4,
+      rimAzimuth: 180,
+      rimElevation: 32,
       ambientColor: '#0a0f1d',
       ambientIntensity: 0.55,
       exposure: 1.0,
       floorWetness: 0.65,
       fogDensity: 0.003,
+      fogColor: '#03060c',
+      autoFogColor: true,
+      shadowSoftness: 1.5,
+      volumetricRays: 0.0,
       lightSweep: false,
       softboxIntensity: 2.5,
       blackoutMode: false,
@@ -665,10 +677,13 @@ export class LightingRig {
     this.activeKeyOffset = new THREE.Vector3(12, 18, -12);
     this.activeFillOffset = new THREE.Vector3(-14, 10, 12);
     this.activeRimOffset = new THREE.Vector3(0, 12, 16);
+    this.activeKeyBase = 1.8;
+    this.activeFillBase = 0.7;
     this.activeRimBase = 1.4;
     this.subjectFocus = new THREE.Vector3(0, 0, 0);
 
     this.beatPulse = 0;
+    this._wasAudioLightModulated = false;
 
     this.lightsGroup = new THREE.Group();
     this.lightsGroup.name = 'StudioLightingRig';
@@ -682,6 +697,12 @@ export class LightingRig {
     this.skySphere.name = 'OutdoorPhotogrammetrySkyDome';
     this.skySphere.visible = false;
     this.scene.add(this.skySphere);
+
+    this.atmosphere = new AtmosphereSystem(this.scene);
+    this.skyState = { ...this.atmosphere.skyState };
+    this.atmospherePMREM = null;
+    this._lastAtmosIblMs = 0;
+    this._pendingAtmosIblTimer = null;
 
     this._initLights();
     this._initProceduralStudios();
@@ -748,6 +769,15 @@ export class LightingRig {
     this.rimLight.position.copy(worldPos).add(this.activeRimOffset);
 
     this.skySphere.position.set(worldPos.x, 0, worldPos.z);
+    if (this.atmosphere) {
+      this.atmosphere.updateFocus(
+        worldPos,
+        this.activeKeyOffset,
+        this.activeRimOffset,
+        this.keyLight.color,
+        this.rimLight.color
+      );
+    }
   }
 
   /**
@@ -954,15 +984,7 @@ export class LightingRig {
     return texture;
   }
 
-  setActiveProceduralScene(sceneId) {
-    this.currentSceneId = sceneId;
-    this.wetStudioGroup.visible = sceneId === 'wet_studio' || sceneId === 'dark_void';
-    this.cyberTunnelGroup.visible = sceneId === 'cyberpunk_tunnel';
-    this.cloudDeckGroup.visible = sceneId === 'cloud_deck';
-    this.runwayGroup.visible = sceneId === 'night_runway';
-    this.windTunnelGroup.visible = false;
-    this.keyLight.castShadow = sceneId !== 'pro_lighting_studio';
-
+  _applyProfileLighting(sceneId) {
     if (sceneId !== 'outdoor_world') {
       const envTex = this.getEnvironmentForScene(sceneId);
       this.scene.environment = envTex;
@@ -1007,16 +1029,20 @@ export class LightingRig {
 
       this.keyLight.color.set(profile.keyColor);
       this.keyLight.intensity = profile.keyIntensity;
+      this.activeKeyBase = profile.keyIntensity;
       this.activeKeyOffset.set(...profile.keyOffset);
 
       this.fillLight.color.set(profile.fillColor);
       this.fillLight.intensity = profile.fillIntensity;
+      this.activeFillBase = profile.fillIntensity;
       this.activeFillOffset.set(...profile.fillOffset);
 
       this.rimLight.color.set(profile.rimColor);
       this.rimLight.intensity = profile.rimIntensity;
       this.activeRimBase = profile.rimIntensity;
       this.activeRimOffset.set(...profile.rimOffset);
+
+      this.keyLight.shadow.radius = this.state.shadowSoftness ?? 1.5;
 
       this.state = {
         ...this.state,
@@ -1030,6 +1056,7 @@ export class LightingRig {
         ambientIntensity: profile.ambientIntensity,
         exposure: profile.exposure,
         fogDensity: profile.fogDensity,
+        fogColor: profile.fogColor,
       };
 
       this.updateSubjectFocus(this.subjectFocus);
@@ -1044,18 +1071,24 @@ export class LightingRig {
       this.scene.fog.density = 0.0035;
       this.renderer.toneMappingExposure = 1.08;
       this.activeRimBase = 1.4;
+      this.state.fogColor = '#38bdf8';
+      this.state.fogDensity = 0.0035;
     } else if (sceneId === 'cyberpunk_tunnel') {
       this.scene.background = new THREE.Color('#020308');
       this.scene.fog.color.set('#060410');
       this.scene.fog.density = 0.008;
       this.renderer.toneMappingExposure = 1.12;
       this.activeRimBase = 2.0;
+      this.state.fogColor = '#060410';
+      this.state.fogDensity = 0.008;
     } else if (sceneId === 'night_runway') {
       this.scene.background = new THREE.Color('#02040a');
       this.scene.fog.color.set('#040812');
       this.scene.fog.density = 0.006;
       this.renderer.toneMappingExposure = 1.08;
       this.activeRimBase = 1.6;
+      this.state.fogColor = '#040812';
+      this.state.fogDensity = 0.006;
     } else if (sceneId !== 'outdoor_world') {
       this.scene.background = new THREE.Color('#03060c');
       this.scene.fog.color.set('#03060c');
@@ -1065,6 +1098,35 @@ export class LightingRig {
     }
     this.updateSubjectFocus(this.subjectFocus);
     return null;
+  }
+
+  setActiveProceduralScene(sceneId) {
+    this.currentSceneId = sceneId;
+    this.wetStudioGroup.visible = sceneId === 'wet_studio' || sceneId === 'dark_void';
+    this.cyberTunnelGroup.visible = sceneId === 'cyberpunk_tunnel';
+    this.cloudDeckGroup.visible = sceneId === 'cloud_deck';
+    this.runwayGroup.visible = sceneId === 'night_runway';
+    this.windTunnelGroup.visible = false;
+    this.keyLight.castShadow = sceneId !== 'pro_lighting_studio';
+
+    const profile = this._applyProfileLighting(sceneId);
+
+    if (!this.skyState.lockAcrossScenes) {
+      this.skyState = {
+        ...this.skyState,
+        enabled: false,
+        presetId: 'off',
+        mistEnabled: false,
+        mistDensity: 0.0,
+      };
+      this.state.volumetricRays = 0.0;
+      this.atmosphere?.applyAtmosphereState(this.skyState);
+      this.atmosphere?.setVolumetricRays(0.0);
+    } else if (this.skyState.enabled || this.skyState.mistEnabled || this.state.volumetricRays > 0) {
+      this.applyAtmosphereState({}, { refreshIBL: true });
+    }
+
+    return profile;
   }
 
   applySceneFilmPreset(presetId) {
@@ -1245,6 +1307,8 @@ export class LightingRig {
       default:
         break;
     }
+    this.activeKeyBase = this.keyLight.intensity;
+    this.activeFillBase = this.fillLight.intensity;
     this.state = {
       ...this.state,
       keyColor: `#${this.keyLight.color.getHexString()}`,
@@ -1259,12 +1323,158 @@ export class LightingRig {
     this.updateSubjectFocus(this.subjectFocus);
   }
 
+  _bakeAtmosphereIBL() {
+    if (!this.pmremGenerator || !this.atmosphere?.iblEnvScene || !this.skyState.enabled) return;
+    const prevRT = this.renderer?.getRenderTarget?.();
+    try {
+      const pmremRT = this.pmremGenerator.fromScene(this.atmosphere.iblEnvScene, 0.02);
+      if (this.atmospherePMREM) {
+        this.atmospherePMREM.dispose();
+      }
+      this.atmospherePMREM = pmremRT;
+      this.scene.environment = pmremRT.texture;
+    } catch (err) {
+      console.warn('[LightingRig] Atmosphere PMREM bake skipped:', err);
+    } finally {
+      if (prevRT !== undefined && this.renderer?.setRenderTarget) {
+        this.renderer.setRenderTarget(prevRT);
+      }
+    }
+  }
+
+  _scheduleAtmosphereIBL() {
+    const now = Date.now();
+    if (now - this._lastAtmosIblMs >= 100) {
+      this._lastAtmosIblMs = now;
+      if (this._pendingAtmosIblTimer) {
+        clearTimeout(this._pendingAtmosIblTimer);
+        this._pendingAtmosIblTimer = null;
+      }
+      this._bakeAtmosphereIBL();
+    } else if (!this._pendingAtmosIblTimer) {
+      this._pendingAtmosIblTimer = setTimeout(() => {
+        this._pendingAtmosIblTimer = null;
+        this._lastAtmosIblMs = Date.now();
+        this._bakeAtmosphereIBL();
+      }, 110);
+    }
+  }
+
+  applyAtmosphereState(patch = {}, { refreshIBL = true } = {}) {
+    const wasEnabled = Boolean(this.skyState.enabled);
+    this.skyState = { ...this.skyState, ...patch };
+    const s = this.skyState;
+
+    if ('fogDensity' in patch && Number.isFinite(Number(patch.fogDensity))) {
+      this.state.fogDensity = Math.max(0, Number(patch.fogDensity));
+      if (this.scene.fog) {
+        this.scene.fog.density = this.state.fogDensity;
+      }
+    }
+    if ('volumetricRays' in patch && Number.isFinite(Number(patch.volumetricRays))) {
+      this.state.volumetricRays = THREE.MathUtils.clamp(Number(patch.volumetricRays), 0, 1.5);
+    }
+
+    if (!s.enabled && wasEnabled) {
+      this._applyProfileLighting(this.currentSceneId || 'pro_lighting_studio');
+      if ('fogDensity' in patch && this.scene.fog && Number.isFinite(Number(patch.fogDensity))) {
+        this.state.fogDensity = Math.max(0, Number(patch.fogDensity));
+        this.scene.fog.density = this.state.fogDensity;
+      }
+    }
+
+    const customFogHex = this.state.autoFogColor === false ? this.state.fogColor : null;
+    const solarColors = this.atmosphere?.applyAtmosphereState(s, customFogHex);
+
+    if (s.enabled && solarColors) {
+      this.skySphere.visible = false;
+      this.scene.background = solarColors.skyHorizonColor.clone();
+
+      const az = THREE.MathUtils.degToRad(s.sunAzimuth);
+      const el = THREE.MathUtils.degToRad(Math.max(1.5, s.sunElevation));
+      const dist = 42;
+      this.activeKeyOffset.set(
+        dist * Math.cos(el) * Math.cos(az),
+        dist * Math.sin(el),
+        dist * Math.cos(el) * Math.sin(az)
+      );
+      this.activeFillOffset.set(
+        -dist * Math.cos(el) * Math.cos(az),
+        Math.max(8, dist * 0.45),
+        -dist * Math.cos(el) * Math.sin(az)
+      );
+
+      this.keyLight.color.copy(solarColors.sunColor);
+      this.keyLight.intensity = solarColors.sunIntensity;
+      this.activeKeyBase = solarColors.sunIntensity;
+
+      this.ambientLight.color.copy(solarColors.skyZenithColor).lerp(solarColors.skyHorizonColor, 0.45);
+      this.ambientLight.groundColor.copy(solarColors.groundBounceColor);
+      this.ambientLight.intensity = solarColors.ambientIntensity;
+
+      this.fillLight.color.copy(solarColors.fillColor);
+      this.fillLight.intensity = solarColors.fillIntensity;
+      this.activeFillBase = solarColors.fillIntensity;
+
+      this.rimLight.color.copy(solarColors.sunColor).lerp(new THREE.Color('#ffffff'), 0.25);
+      this.activeRimBase = THREE.MathUtils.clamp(solarColors.sunIntensity * 0.55, 0.45, 2.2);
+      this.rimLight.intensity = this.activeRimBase;
+
+      this.scene.environmentIntensity = THREE.MathUtils.clamp(solarColors.ambientIntensity * 1.35, 0.45, 1.85);
+
+      if (this.scene.fog) {
+        if (this.state.autoFogColor !== false) {
+          this.scene.fog.color.copy(solarColors.fogColor);
+          this.state.fogColor = `#${solarColors.fogColor.getHexString()}`;
+        }
+        this.scene.fog.density = this.state.fogDensity;
+      }
+
+      this.state = {
+        ...this.state,
+        keyColor: `#${solarColors.sunColor.getHexString()}`,
+        keyIntensity: solarColors.sunIntensity,
+        keyAzimuth: s.sunAzimuth,
+        keyElevation: s.sunElevation,
+        fillColor: `#${solarColors.fillColor.getHexString()}`,
+        fillIntensity: solarColors.fillIntensity,
+        rimColor: `#${this.rimLight.color.getHexString()}`,
+        rimIntensity: this.activeRimBase,
+        ambientIntensity: solarColors.ambientIntensity,
+      };
+
+      if (refreshIBL) {
+        this._scheduleAtmosphereIBL();
+      }
+    } else if (this.scene.fog && this.state.autoFogColor === false && this.state.fogColor) {
+      this.scene.fog.color.set(this.state.fogColor);
+    }
+
+    this.atmosphere?.setVolumetricRays(
+      this.state.volumetricRays ?? 0,
+      this.keyLight.color,
+      this.rimLight.color
+    );
+    this.updateSubjectFocus(this.subjectFocus);
+
+    return {
+      skyState: { ...this.skyState },
+      solarColors,
+    };
+  }
+
   applyState(partial) {
     this.state = { ...this.state, ...partial };
     const s = this.state;
 
+    if ('keyKelvin' in partial && !('keyColor' in partial)) {
+      s.keyColor = kelvinToSRGBHex(s.keyKelvin);
+    }
+
     this.keyLight.color.set(s.keyColor);
     this.keyLight.intensity = s.keyIntensity;
+    this.activeKeyBase = s.keyIntensity;
+    this.keyLight.shadow.radius = THREE.MathUtils.clamp(s.shadowSoftness ?? 1.5, 0.2, 8.0);
 
     const az = THREE.MathUtils.degToRad(s.keyAzimuth);
     const el = THREE.MathUtils.degToRad(Math.max(5, s.keyElevation));
@@ -1280,8 +1490,20 @@ export class LightingRig {
       -dist * Math.cos(el) * Math.sin(az)
     );
 
+    if ('rimAzimuth' in partial || 'rimElevation' in partial) {
+      const rAz = THREE.MathUtils.degToRad(s.rimAzimuth ?? 180);
+      const rEl = THREE.MathUtils.degToRad(Math.max(5, s.rimElevation ?? 32));
+      const rDist = 18;
+      this.activeRimOffset.set(
+        rDist * Math.cos(rEl) * Math.cos(rAz),
+        rDist * Math.sin(rEl),
+        rDist * Math.cos(rEl) * Math.sin(rAz)
+      );
+    }
+
     this.fillLight.color.set(s.fillColor);
     this.fillLight.intensity = s.fillIntensity;
+    this.activeFillBase = s.fillIntensity;
 
     this.rimLight.color.set(s.rimColor);
     this.activeRimBase = s.rimIntensity;
@@ -1293,6 +1515,22 @@ export class LightingRig {
 
     this.scene.environmentIntensity = THREE.MathUtils.clamp(ambientVal * 1.45, 0.1, 2.8);
     this.renderer.toneMappingExposure = s.exposure;
+
+    if (this.scene.fog) {
+      if ('fogDensity' in partial && Number.isFinite(s.fogDensity)) {
+        this.scene.fog.density = Math.max(0, s.fogDensity);
+      }
+      if ('fogColor' in partial && s.fogColor) {
+        this.scene.fog.color.set(s.fogColor);
+        if (this.skyState.mistEnabled) {
+          this.atmosphere?.applyAtmosphereState({}, s.autoFogColor === false ? s.fogColor : null);
+        }
+      }
+    }
+
+    if ('volumetricRays' in partial || 'keyColor' in partial || 'rimColor' in partial || 'keyKelvin' in partial) {
+      this.atmosphere?.setVolumetricRays(s.volumetricRays ?? 0, this.keyLight.color, this.rimLight.color);
+    }
 
     if (this.studioFloorMat) {
       this.studioFloorMat.roughness = THREE.MathUtils.clamp(
@@ -1327,30 +1565,96 @@ export class LightingRig {
     );
     this.keyLight.color.copy(sunColor);
     this.keyLight.intensity = sunIntensity;
+    this.activeKeyBase = sunIntensity;
     this.scene.fog.color.copy(fogColor);
     this.scene.fog.density = fogDensity;
     this.updateSubjectFocus(this.subjectFocus);
   }
 
-  update(dt, elapsed, speedActive = true) {
+  update(dt, elapsed, speedActive = true, audioFrame = null, audioTargets = null) {
+    this.atmosphere?.update(dt, elapsed, audioFrame, audioTargets);
+
+    const reactiveLights = Boolean(audioFrame && audioTargets?.studioLights);
+    const colorShift = Boolean(audioFrame && audioTargets?.colorShift);
+    const subBass = audioFrame?.subBass || 0;
+    const mid = audioFrame?.mid || 0;
+    const beatImpulse = audioFrame?.beatImpulse || 0;
+
     if (this.state.lightSweep) {
       this.sweepLight.position.set(
         this.subjectFocus.x + Math.cos(elapsed * 0.5) * 2.5,
         this.subjectFocus.y + 7.5,
         this.subjectFocus.z + Math.sin(elapsed * 0.8) * 6.0
       );
-      this.sweepLight.intensity = 0.5 + this.beatPulse * 0.5;
+      this.sweepLight.intensity = 0.5 + (reactiveLights ? this.beatPulse * 0.85 : this.beatPulse * 0.5);
     } else {
       this.sweepLight.intensity = 0;
     }
 
-    // Preserve active scene's rim light baseline while adding subtle audio beat pulse
-    this.rimLight.intensity = this.activeRimBase + this.beatPulse * 0.55;
+    if (reactiveLights) {
+      this._wasAudioLightModulated = true;
+      this.rimLight.intensity = this.activeRimBase + this.beatPulse * 0.85 + beatImpulse * 0.65;
+      this.fillLight.intensity = (this.activeFillBase ?? this.state.fillIntensity) + mid * 0.55;
+      this.keyLight.intensity = (this.activeKeyBase ?? this.state.keyIntensity) + beatImpulse * 0.35;
+
+      this.studioRimBars.forEach((bar, idx) => {
+        bar.material.emissiveIntensity = 3.5 + subBass * 4.5 + beatImpulse * 3.5;
+        bar.scale.y = 1.0 + subBass * 0.28 + beatImpulse * 0.16;
+        if (colorShift) {
+          const hue = (elapsed * 0.18 + idx * 0.08) % 1.0;
+          bar.material.color.setHSL(hue, 0.9, 0.55);
+          bar.material.emissive.setHSL(hue, 0.92, 0.55);
+        }
+      });
+
+      if (this.cyberTunnelGroup.visible) {
+        this.tunnelArches.forEach((arch, idx) => {
+          arch.material.emissiveIntensity = 4.0 + subBass * 4.5 + beatImpulse * 3.0;
+          if (colorShift) {
+            const hue = (elapsed * 0.22 + idx * 0.06) % 1.0;
+            arch.material.color.setHSL(hue, 0.95, 0.55);
+            arch.material.emissive.setHSL(hue, 0.95, 0.55);
+          }
+        });
+      }
+
+      if (this.runwayGroup.visible) {
+        const strobeScale = 1.0 + beatImpulse * 0.65;
+        this.runwayStrobes.forEach((item) => {
+          item.mesh.scale.setScalar(strobeScale);
+        });
+      }
+    } else {
+      // Preserve active scene's rim light baseline while adding subtle audio beat pulse
+      this.rimLight.intensity = this.activeRimBase + this.beatPulse * 0.55;
+      if (this._wasAudioLightModulated) {
+        this._wasAudioLightModulated = false;
+        this.fillLight.intensity = this.activeFillBase ?? this.state.fillIntensity;
+        this.keyLight.intensity = this.activeKeyBase ?? this.state.keyIntensity;
+        this.studioRimBars.forEach((bar, idx) => {
+          const c = idx % 2 === 0 ? this.state.rimColor : this.state.fillColor;
+          bar.material.color.set(c);
+          bar.material.emissive.set(c);
+          bar.material.emissiveIntensity = 3.5;
+          bar.scale.y = 1.0;
+        });
+        this.tunnelArches.forEach((arch, idx) => {
+          const col = idx % 2 === 0 ? '#00f5d4' : '#ff007f';
+          arch.material.color.set(col);
+          arch.material.emissive.set(col);
+          arch.material.emissiveIntensity = 4.0;
+        });
+        this.runwayStrobes.forEach((item) => {
+          item.mesh.scale.setScalar(1.0);
+        });
+      }
+    }
 
     if (this.cyberTunnelGroup.visible && speedActive) {
+      const tunnelSpeed = 32.0 + (reactiveLights ? subBass * 18.0 : 0);
       for (let i = 0; i < this.tunnelArches.length; i++) {
         const arch = this.tunnelArches[i];
-        arch.position.z += dt * 32.0;
+        arch.position.z += dt * tunnelSpeed;
         if (arch.position.z > 95) arch.position.z -= 192;
       }
     }
@@ -1372,5 +1676,16 @@ export class LightingRig {
         }
       }
     }
+  }
+
+  dispose() {
+    if (this._pendingAtmosIblTimer) {
+      clearTimeout(this._pendingAtmosIblTimer);
+      this._pendingAtmosIblTimer = null;
+    }
+    this.atmosphere?.dispose?.();
+    this.atmospherePMREM?.dispose?.();
+    this.liveProbePMREM?.dispose?.();
+    this.cubeRenderTarget?.dispose?.();
   }
 }

@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   Sliders,
   Video,
   Play,
+  Pause,
   Square,
   Plus,
   Trash2,
@@ -20,6 +21,12 @@ import {
   Move,
   Gamepad2,
   MousePointer2,
+  Sunrise,
+  CloudFog,
+  Activity,
+  Upload,
+  Thermometer,
+  Sun,
 } from 'lucide-react';
 import {
   LIGHTING_PRESETS,
@@ -30,6 +37,11 @@ import {
   CAR_PAINT_FINISHES,
 } from '../data/catalog';
 import { STUDIO_LOOK_PRESETS, STUDIO_FLOOR_FINISHES } from '../engine/ProceduralStages';
+import {
+  ATMOSPHERE_PRESETS,
+  AUDIO_REACTIVE_PRESETS,
+  kelvinToSRGBHex,
+} from '../engine/AtmosphereSystem';
 
 export function StudioControlsDrawer({
   isOpen,
@@ -97,8 +109,25 @@ export function StudioControlsDrawer({
   sequenceClips,
   onChangeSequenceClips,
   beatSyncEnabled,
+  // Atmosphere, Clouds, Mist & Lens Flares
+  atmosphereState = {},
+  onChangeAtmosphereState,
+  onApplyAtmospherePreset,
+  onResetAtmosphere,
+  flareState = {},
+  onChangeFlareState,
+  // Music Reactivity & Custom Upload
+  audioReactiveState = {},
+  onChangeAudioReactiveState,
+  onApplyAudioReactivePreset,
+  audioTelemetry = {},
+  currentTrack,
+  isPlayingAudio = false,
+  onTogglePlayAudio,
+  onUploadMusicFiles,
 }) {
   const [localTab, setLocalTab] = useState('lighting');
+  const audioUploadRef = useRef(null);
   const activeTab = controlledTab || localTab;
   const setActiveTab = (t) => {
     setLocalTab(t);
@@ -309,6 +338,46 @@ export function StudioControlsDrawer({
           >
             <Video size={13} />
             <span>DIRECTOR</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('atmosphere')}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '6px 9px',
+              background: activeTab === 'atmosphere' ? 'rgba(245, 158, 11, 0.22)' : 'transparent',
+              border: `1px solid ${activeTab === 'atmosphere' ? '#fbbf24' : 'transparent'}`,
+              borderRadius: 'var(--radius-sm)',
+              color: activeTab === 'atmosphere' ? '#fbbf24' : 'var(--text-secondary)',
+              fontSize: '11px',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            <Sunrise size={13} />
+            <span>SKY &amp; MIST</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('audio')}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '6px 9px',
+              background: activeTab === 'audio' ? 'rgba(168, 85, 247, 0.22)' : 'transparent',
+              border: `1px solid ${activeTab === 'audio' ? '#c084fc' : 'transparent'}`,
+              borderRadius: 'var(--radius-sm)',
+              color: activeTab === 'audio' ? '#e9d5ff' : 'var(--text-secondary)',
+              fontSize: '11px',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            <Activity size={13} />
+            <span>AUDIO FX</span>
           </button>
         </div>
 
@@ -656,6 +725,87 @@ export function StudioControlsDrawer({
                   <span>Test Wet-Night Neon Bokeh + Canon 85mm f/1.2L</span>
                 </button>
               )}
+            </div>
+
+            {/* Quick Optical Cinema Lens Flare Toggle */}
+            <div
+              style={{
+                background: 'var(--bg-card)',
+                padding: '13px 14px',
+                borderRadius: 'var(--radius-md)',
+                border: '1px solid rgba(245, 158, 11, 0.25)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div>
+                  <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#ffffff' }}>
+                    OPTICAL CINEMA LENS FLARES
+                  </div>
+                  <div style={{ fontSize: '10px', color: '#94a3b8' }}>
+                    18-blade sunstar &amp; multi-coated iris ghosts coupled to f/{Number(lensState.fStop ?? 2.8).toFixed(1)}
+                  </div>
+                </div>
+                <button
+                  onClick={() =>
+                    onChangeFlareState && onChangeFlareState({ enabled: !flareState.enabled })
+                  }
+                  style={{
+                    padding: '5px 10px',
+                    background: flareState.enabled
+                      ? 'linear-gradient(135deg, #f59e0b, #ea580c)'
+                      : 'rgba(255, 255, 255, 0.08)',
+                    border: 'none',
+                    borderRadius: '6px',
+                    color: '#ffffff',
+                    fontSize: '10.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {flareState.enabled ? 'FLARES ON' : 'ENABLE'}
+                </button>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                <select
+                  value={flareState.style || 'canon_spherical'}
+                  onChange={(e) =>
+                    onChangeFlareState && onChangeFlareState({ enabled: true, style: e.target.value })
+                  }
+                  style={{
+                    flex: 1,
+                    background: 'rgba(15, 23, 42, 0.9)',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: '5px',
+                    color: '#ffffff',
+                    padding: '5px 8px',
+                    fontSize: '11px',
+                  }}
+                >
+                  <option value="canon_spherical">Canon L-Series Spherical</option>
+                  <option value="blue_anamorphic">ARRI Blue Anamorphic Streak</option>
+                  <option value="gold_anamorphic">Panavision Gold Anamorphic</option>
+                  <option value="sunstar_f11">Crisp f/11 Diffraction Sunstar</option>
+                </select>
+                <button
+                  onClick={() => setActiveTab('atmosphere')}
+                  style={{
+                    padding: '5px 9px',
+                    background: 'rgba(245, 158, 11, 0.16)',
+                    border: '1px solid rgba(245, 158, 11, 0.4)',
+                    borderRadius: '5px',
+                    color: '#fde68a',
+                    fontSize: '10px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  Tune Flare &amp; Sky →
+                </button>
+              </div>
             </div>
           </>
         )}
@@ -1630,6 +1780,209 @@ export function StudioControlsDrawer({
                   onChange={(e) =>
                     onChangeLightingState({ keyIntensity: parseFloat(e.target.value) })
                   }
+                />
+              </div>
+
+              {/* Kelvin Color Temperature Gaffer Tool */}
+              <div style={{ paddingTop: '6px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    fontSize: '11px',
+                    color: 'var(--text-secondary)',
+                    marginBottom: '4px',
+                  }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                    <Thermometer size={12} color="#fbbf24" />
+                    <span>Color Temperature (Kelvin)</span>
+                  </span>
+                  <span style={{ fontFamily: 'var(--font-mono)', color: '#fbbf24', fontWeight: 700 }}>
+                    {lightingState.keyKelvin ?? 5600}K
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="1800"
+                  max="10000"
+                  step="100"
+                  value={lightingState.keyKelvin ?? 5600}
+                  onChange={(e) => {
+                    const k = parseInt(e.target.value, 10);
+                    onChangeLightingState({ keyKelvin: k, keyColor: kelvinToSRGBHex(k) });
+                  }}
+                />
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px', marginTop: '6px' }}>
+                  {[
+                    { label: '1900K Ember', k: 1900 },
+                    { label: '2700K Sodium', k: 2700 },
+                    { label: '3200K Tungsten', k: 3200 },
+                    { label: '4300K Golden', k: 4300 },
+                    { label: '5600K HMI Day', k: 5600 },
+                    { label: '8500K Arctic', k: 8500 },
+                  ].map((chip) => {
+                    const active = Math.abs((lightingState.keyKelvin ?? 5600) - chip.k) < 150;
+                    return (
+                      <button
+                        key={chip.k}
+                        onClick={() =>
+                          onChangeLightingState({ keyKelvin: chip.k, keyColor: kelvinToSRGBHex(chip.k) })
+                        }
+                        style={{
+                          padding: '3px 5px',
+                          fontSize: '9.5px',
+                          fontWeight: 700,
+                          borderRadius: '4px',
+                          cursor: 'pointer',
+                          background: active ? 'rgba(245, 158, 11, 0.22)' : 'rgba(255,255,255,0.04)',
+                          border: `1px solid ${active ? '#fbbf24' : 'rgba(255,255,255,0.08)'}`,
+                          color: active ? '#fde68a' : '#94a3b8',
+                        }}
+                      >
+                        {chip.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Shadow Softness */}
+              <div>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    fontSize: '11px',
+                    color: 'var(--text-secondary)',
+                    marginBottom: '4px',
+                  }}
+                >
+                  <span>Shadow Edge Softness</span>
+                  <span style={{ fontFamily: 'var(--font-mono)' }}>
+                    {(lightingState.shadowSoftness ?? 1.5).toFixed(1)}px
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0.4"
+                  max="6.0"
+                  step="0.2"
+                  value={lightingState.shadowSoftness ?? 1.5}
+                  onChange={(e) =>
+                    onChangeLightingState({ shadowSoftness: parseFloat(e.target.value) })
+                  }
+                />
+              </div>
+            </div>
+
+            {/* 3-Point Fill, Rim Kicker & Volumetric God-Ray Shafts */}
+            <div
+              style={{
+                background: 'var(--bg-card)',
+                padding: '14px',
+                borderRadius: 'var(--radius-md)',
+                border: '1px solid var(--border-subtle)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: '#ffffff' }}>
+                  FILL, RIM KICKER &amp; VOLUMETRIC SHAFTS
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <input
+                    type="color"
+                    title="Fill Light Color"
+                    value={lightingState.fillColor || '#60a5fa'}
+                    onChange={(e) => onChangeLightingState({ fillColor: e.target.value })}
+                  />
+                  <input
+                    type="color"
+                    title="Rim Backlight Color"
+                    value={lightingState.rimColor || '#f8fafc'}
+                    onChange={(e) => onChangeLightingState({ rimColor: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                  <span>Sky / Bounce Fill Intensity</span>
+                  <span style={{ fontFamily: 'var(--font-mono)' }}>{Number(lightingState.fillIntensity ?? 0.6).toFixed(2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.0"
+                  max="3.0"
+                  step="0.05"
+                  value={lightingState.fillIntensity ?? 0.6}
+                  onChange={(e) => onChangeLightingState({ fillIntensity: parseFloat(e.target.value) })}
+                />
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                  <span>Silhouette Rim Kicker Intensity</span>
+                  <span style={{ fontFamily: 'var(--font-mono)' }}>{Number(lightingState.rimIntensity ?? 1.4).toFixed(2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.0"
+                  max="4.0"
+                  step="0.05"
+                  value={lightingState.rimIntensity ?? 1.4}
+                  onChange={(e) => onChangeLightingState({ rimIntensity: parseFloat(e.target.value) })}
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#94a3b8', marginBottom: '2px' }}>
+                    <span>Rim Azimuth</span>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>{lightingState.rimAzimuth ?? 180}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="360"
+                    step="5"
+                    value={lightingState.rimAzimuth ?? 180}
+                    onChange={(e) => onChangeLightingState({ rimAzimuth: parseInt(e.target.value, 10) })}
+                  />
+                </div>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#94a3b8', marginBottom: '2px' }}>
+                    <span>Rim Elevation</span>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>{lightingState.rimElevation ?? 32}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="5"
+                    max="80"
+                    step="1"
+                    value={lightingState.rimElevation ?? 32}
+                    onChange={(e) => onChangeLightingState({ rimElevation: parseInt(e.target.value, 10) })}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                  <span>Volumetric God-Ray Light Shafts</span>
+                  <span style={{ fontFamily: 'var(--font-mono)', color: '#38bdf8' }}>
+                    {Math.round((lightingState.volumetricRays ?? 0) * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0.0"
+                  max="1.2"
+                  step="0.05"
+                  value={lightingState.volumetricRays ?? 0}
+                  onChange={(e) => onChangeLightingState({ volumetricRays: parseFloat(e.target.value) })}
                 />
               </div>
             </div>
@@ -2917,6 +3270,920 @@ export function StudioControlsDrawer({
                   <span>{isPlayingSequence ? 'Stop Preview' : 'Play Sequence'}</span>
                 </button>
               </div>
+            </div>
+          </>
+        )}
+
+        {/* ================= TAB: ATMOSPHERE (SUNRISES, SUNSETS, CLOUDS, MIST, FOG & LENS FLARES) ================= */}
+        {activeTab === 'atmosphere' && (
+          <>
+            {/* 1-Click Sunrise, Sunset & Mist Presets */}
+            <div
+              style={{
+                background: 'linear-gradient(180deg, rgba(245, 158, 11, 0.14), rgba(15, 23, 42, 0.55))',
+                padding: '14px',
+                borderRadius: 'var(--radius-md)',
+                border: '1px solid rgba(245, 158, 11, 0.35)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Sunrise size={15} color="#fbbf24" />
+                  <span style={{ fontSize: '12px', fontWeight: 800, color: '#ffffff', letterSpacing: '0.4px' }}>
+                    SUNRISE, SUNSET &amp; MIST PRESETS
+                  </span>
+                </div>
+                <button
+                  onClick={() => onResetAtmosphere && onResetAtmosphere()}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '4px 8px',
+                    background: 'rgba(255,255,255,0.08)',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: '5px',
+                    color: '#cbd5e1',
+                    fontSize: '10px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <RefreshCw size={10} />
+                  <span>Scene Default</span>
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                {ATMOSPHERE_PRESETS.map((p) => {
+                  const active = atmosphereState.presetId === p.id && (atmosphereState.enabled || atmosphereState.mistEnabled);
+                  return (
+                    <button
+                      key={p.id}
+                      onClick={() => onApplyAtmospherePreset && onApplyAtmospherePreset(p)}
+                      style={{
+                        padding: '9px 11px',
+                        background: active ? 'rgba(245, 158, 11, 0.22)' : 'rgba(15, 23, 42, 0.82)',
+                        border: `1px solid ${active ? '#fbbf24' : 'rgba(255, 255, 255, 0.09)'}`,
+                        borderRadius: 'var(--radius-sm)',
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '3px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#ffffff' }}>{p.name}</span>
+                        <span
+                          style={{
+                            fontSize: '8.5px',
+                            fontWeight: 800,
+                            padding: '2px 6px',
+                            borderRadius: '4px',
+                            background: active ? '#f59e0b' : 'rgba(245, 158, 11, 0.16)',
+                            color: active ? '#090d16' : '#fde68a',
+                            fontFamily: 'var(--font-mono)',
+                          }}
+                        >
+                          {p.badge}
+                        </span>
+                      </div>
+                      <span style={{ fontSize: '10px', color: '#94a3b8' }}>{p.desc}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Atmospheric Sky, Sun Position & Volumetric Clouds */}
+            <div
+              style={{
+                background: 'var(--bg-card)',
+                padding: '14px',
+                borderRadius: 'var(--radius-md)',
+                border: '1px solid var(--border-subtle)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Sun size={14} color="#fbbf24" />
+                  <span style={{ fontSize: '12px', fontWeight: 800, color: '#ffffff' }}>
+                    ATMOSPHERIC SKY &amp; CLOUDS
+                  </span>
+                </div>
+                <button
+                  onClick={() =>
+                    onChangeAtmosphereState &&
+                    onChangeAtmosphereState({ enabled: !atmosphereState.enabled })
+                  }
+                  style={{
+                    padding: '5px 10px',
+                    background: atmosphereState.enabled
+                      ? 'linear-gradient(135deg, #f59e0b, #ea580c)'
+                      : 'rgba(255, 255, 255, 0.08)',
+                    border: 'none',
+                    borderRadius: '6px',
+                    color: '#ffffff',
+                    fontSize: '10.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {atmosphereState.enabled ? 'SKY ON' : 'ENABLE SKY'}
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                  Keep Sky &amp; Mist Across Scene Switches
+                </span>
+                <button
+                  onClick={() =>
+                    onChangeAtmosphereState &&
+                    onChangeAtmosphereState({ lockAcrossScenes: !atmosphereState.lockAcrossScenes })
+                  }
+                  style={{
+                    padding: '4px 9px',
+                    background: atmosphereState.lockAcrossScenes
+                      ? 'rgba(56, 189, 248, 0.22)'
+                      : 'rgba(255,255,255,0.05)',
+                    border: `1px solid ${atmosphereState.lockAcrossScenes ? '#38bdf8' : 'var(--border-subtle)'}`,
+                    borderRadius: '5px',
+                    color: atmosphereState.lockAcrossScenes ? '#38bdf8' : 'var(--text-muted)',
+                    fontSize: '10px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {atmosphereState.lockAcrossScenes ? 'LOCKED' : 'PER SCENE'}
+                </button>
+              </div>
+
+              {/* Solar Elevation (Time of Day) */}
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                  <span>Sun Elevation (Time of Day)</span>
+                  <span style={{ fontFamily: 'var(--font-mono)', color: '#fbbf24' }}>
+                    {Number(atmosphereState.sunElevation ?? 12).toFixed(1)}°
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="-6"
+                  max="75"
+                  step="0.5"
+                  value={atmosphereState.sunElevation ?? 12}
+                  onChange={(e) =>
+                    onChangeAtmosphereState &&
+                    onChangeAtmosphereState({ enabled: true, sunElevation: parseFloat(e.target.value) })
+                  }
+                />
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '4px', marginTop: '6px' }}>
+                  {[
+                    { label: 'Blue Hr', el: -3.2, az: 95 },
+                    { label: 'Sunrise', el: 4.0, az: 112 },
+                    { label: 'Golden', el: 12.0, az: 135 },
+                    { label: 'Day', el: 45.0, az: 150 },
+                    { label: 'Sunset', el: 2.0, az: 248 },
+                  ].map((t) => (
+                    <button
+                      key={t.label}
+                      onClick={() =>
+                        onChangeAtmosphereState &&
+                        onChangeAtmosphereState({ enabled: true, sunElevation: t.el, sunAzimuth: t.az })
+                      }
+                      style={{
+                        padding: '3px 2px',
+                        fontSize: '9.5px',
+                        fontWeight: 700,
+                        borderRadius: '4px',
+                        cursor: 'pointer',
+                        background: 'rgba(255,255,255,0.05)',
+                        border: '1px solid rgba(255,255,255,0.09)',
+                        color: '#e2e8f0',
+                      }}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                  <span>Sun Azimuth (Compass Orbit)</span>
+                  <span style={{ fontFamily: 'var(--font-mono)' }}>{Math.round(atmosphereState.sunAzimuth ?? 135)}°</span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="360"
+                  step="1"
+                  value={atmosphereState.sunAzimuth ?? 135}
+                  onChange={(e) =>
+                    onChangeAtmosphereState &&
+                    onChangeAtmosphereState({ enabled: true, sunAzimuth: parseInt(e.target.value, 10) })
+                  }
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#94a3b8', marginBottom: '2px' }}>
+                    <span>Horizon Glow</span>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>{Number(atmosphereState.horizonGlow ?? 1.0).toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.2"
+                    max="2.2"
+                    step="0.05"
+                    value={atmosphereState.horizonGlow ?? 1.0}
+                    onChange={(e) =>
+                      onChangeAtmosphereState &&
+                      onChangeAtmosphereState({ enabled: true, horizonGlow: parseFloat(e.target.value) })
+                    }
+                  />
+                </div>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#94a3b8', marginBottom: '2px' }}>
+                    <span>Turbidity (Haze)</span>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>{Number(atmosphereState.turbidity ?? 3.8).toFixed(1)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="1.5"
+                    max="9.0"
+                    step="0.1"
+                    value={atmosphereState.turbidity ?? 3.8}
+                    onChange={(e) =>
+                      onChangeAtmosphereState &&
+                      onChangeAtmosphereState({ enabled: true, turbidity: parseFloat(e.target.value) })
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* Volumetric Clouds */}
+              <div style={{ paddingTop: '8px', borderTop: '1px solid rgba(255,255,255,0.07)', display: 'flex', flexDirection: 'column', gap: '9px' }}>
+                <div style={{ fontSize: '11px', fontWeight: 700, color: '#e2e8f0' }}>
+                  VOLUMETRIC CLOUDS (SELF-SHADOWED)
+                </div>
+
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '3px' }}>
+                    <span>Cloud Coverage</span>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>{Math.round((atmosphereState.cloudCoverage ?? 0.45) * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.0"
+                    max="1.0"
+                    step="0.02"
+                    value={atmosphereState.cloudCoverage ?? 0.45}
+                    onChange={(e) =>
+                      onChangeAtmosphereState &&
+                      onChangeAtmosphereState({ enabled: true, cloudCoverage: parseFloat(e.target.value) })
+                    }
+                  />
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#94a3b8', marginBottom: '2px' }}>
+                      <span>Cloud Thickness</span>
+                      <span style={{ fontFamily: 'var(--font-mono)' }}>{Number(atmosphereState.cloudDensity ?? 0.95).toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.2"
+                      max="1.6"
+                      step="0.05"
+                      value={atmosphereState.cloudDensity ?? 0.95}
+                      onChange={(e) =>
+                        onChangeAtmosphereState &&
+                        onChangeAtmosphereState({ enabled: true, cloudDensity: parseFloat(e.target.value) })
+                      }
+                    />
+                  </div>
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#94a3b8', marginBottom: '2px' }}>
+                      <span>Cloud Wind Speed</span>
+                      <span style={{ fontFamily: 'var(--font-mono)' }}>{Number(atmosphereState.cloudSpeed ?? 0.35).toFixed(2)}x</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.0"
+                      max="1.5"
+                      step="0.05"
+                      value={atmosphereState.cloudSpeed ?? 0.35}
+                      onChange={(e) =>
+                        onChangeAtmosphereState &&
+                        onChangeAtmosphereState({ enabled: true, cloudSpeed: parseFloat(e.target.value) })
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Rolling Ground Mist, Distance Fog & God Rays */}
+            <div
+              style={{
+                background: 'var(--bg-card)',
+                padding: '14px',
+                borderRadius: 'var(--radius-md)',
+                border: '1px solid var(--border-subtle)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <CloudFog size={14} color="#38bdf8" />
+                  <span style={{ fontSize: '12px', fontWeight: 800, color: '#ffffff' }}>
+                    ROLLING MIST, FOG &amp; GOD RAYS
+                  </span>
+                </div>
+                <button
+                  onClick={() =>
+                    onChangeAtmosphereState &&
+                    onChangeAtmosphereState({
+                      mistEnabled: !atmosphereState.mistEnabled,
+                      mistDensity: !atmosphereState.mistEnabled
+                        ? Math.max(0.35, atmosphereState.mistDensity || 0.45)
+                        : 0.0,
+                    })
+                  }
+                  style={{
+                    padding: '5px 10px',
+                    background: atmosphereState.mistEnabled
+                      ? 'linear-gradient(135deg, #0284c7, #38bdf8)'
+                      : 'rgba(255, 255, 255, 0.08)',
+                    border: 'none',
+                    borderRadius: '6px',
+                    color: '#ffffff',
+                    fontSize: '10.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {atmosphereState.mistEnabled ? 'MIST ON' : 'ENABLE MIST'}
+                </button>
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                  <span>Ground Mist Vapor Density</span>
+                  <span style={{ fontFamily: 'var(--font-mono)' }}>{Math.round((atmosphereState.mistDensity ?? 0) * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.0"
+                  max="1.0"
+                  step="0.02"
+                  value={atmosphereState.mistDensity ?? 0}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    onChangeAtmosphereState &&
+                      onChangeAtmosphereState({ mistEnabled: v > 0.01, mistDensity: v });
+                  }}
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#94a3b8', marginBottom: '2px' }}>
+                    <span>Mist Layer Height</span>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>{Number(atmosphereState.mistHeight ?? 1.5).toFixed(1)}m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.3"
+                    max="4.0"
+                    step="0.1"
+                    value={atmosphereState.mistHeight ?? 1.5}
+                    onChange={(e) =>
+                      onChangeAtmosphereState &&
+                      onChangeAtmosphereState({ mistEnabled: true, mistHeight: parseFloat(e.target.value) })
+                    }
+                  />
+                </div>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#94a3b8', marginBottom: '2px' }}>
+                    <span>Mist Drift Speed</span>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>{Number(atmosphereState.mistSpeed ?? 0.35).toFixed(2)}x</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.0"
+                    max="1.5"
+                    step="0.05"
+                    value={atmosphereState.mistSpeed ?? 0.35}
+                    onChange={(e) =>
+                      onChangeAtmosphereState &&
+                      onChangeAtmosphereState({ mistSpeed: parseFloat(e.target.value) })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                  <span>Distance Atmospheric Fog</span>
+                  <span style={{ fontFamily: 'var(--font-mono)' }}>{((lightingState.fogDensity ?? 0.003) * 1000).toFixed(1)}</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.0"
+                  max="0.03"
+                  step="0.0005"
+                  value={lightingState.fogDensity ?? 0.003}
+                  onChange={(e) =>
+                    onChangeLightingState &&
+                    onChangeLightingState({ fogDensity: parseFloat(e.target.value) })
+                  }
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                  Fog &amp; Mist Tint
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <button
+                    onClick={() =>
+                      onChangeLightingState &&
+                      onChangeLightingState({ autoFogColor: lightingState.autoFogColor === false })
+                    }
+                    style={{
+                      padding: '3px 8px',
+                      background: lightingState.autoFogColor !== false ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255,255,255,0.06)',
+                      border: `1px solid ${lightingState.autoFogColor !== false ? '#38bdf8' : 'var(--border-subtle)'}`,
+                      borderRadius: '4px',
+                      color: lightingState.autoFogColor !== false ? '#38bdf8' : '#94a3b8',
+                      fontSize: '10px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {lightingState.autoFogColor !== false ? 'AUTO HORIZON' : 'CUSTOM COLOR'}
+                  </button>
+                  <input
+                    type="color"
+                    value={lightingState.fogColor || '#03060c'}
+                    onChange={(e) =>
+                      onChangeLightingState &&
+                      onChangeLightingState({ autoFogColor: false, fogColor: e.target.value })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                  <span>Volumetric God-Ray Light Shafts</span>
+                  <span style={{ fontFamily: 'var(--font-mono)', color: '#38bdf8' }}>
+                    {Math.round((lightingState.volumetricRays ?? 0) * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0.0"
+                  max="1.2"
+                  step="0.05"
+                  value={lightingState.volumetricRays ?? 0}
+                  onChange={(e) =>
+                    onChangeLightingState &&
+                    onChangeLightingState({ volumetricRays: parseFloat(e.target.value) })
+                  }
+                />
+              </div>
+            </div>
+
+            {/* Realistic Optical Cinema Lens Flares */}
+            <div
+              style={{
+                background: 'var(--bg-card)',
+                padding: '14px',
+                borderRadius: 'var(--radius-md)',
+                border: '1px solid rgba(245, 158, 11, 0.28)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div>
+                  <div style={{ fontSize: '12px', fontWeight: 800, color: '#ffffff' }}>
+                    OPTICAL CINEMA LENS FLARES
+                  </div>
+                  <div style={{ fontSize: '10px', color: '#94a3b8', fontFamily: 'var(--font-mono)' }}>
+                    f/{Number(lensState.fStop ?? 2.8).toFixed(1)} Diffraction • Occlusion Aware
+                  </div>
+                </div>
+                <button
+                  onClick={() =>
+                    onChangeFlareState && onChangeFlareState({ enabled: !flareState.enabled })
+                  }
+                  style={{
+                    padding: '5px 10px',
+                    background: flareState.enabled
+                      ? 'linear-gradient(135deg, #f59e0b, #ea580c)'
+                      : 'rgba(255, 255, 255, 0.08)',
+                    border: 'none',
+                    borderRadius: '6px',
+                    color: '#ffffff',
+                    fontSize: '10.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {flareState.enabled ? 'FLARE ON' : 'ENABLE FLARE'}
+                </button>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '6px' }}>
+                {[
+                  { id: 'canon_spherical', label: 'Canon Spherical' },
+                  { id: 'blue_anamorphic', label: 'ARRI Blue Streak' },
+                  { id: 'gold_anamorphic', label: 'Panavision Gold' },
+                  { id: 'sunstar_f11', label: 'f/11 Sunstar' },
+                ].map((st) => {
+                  const active = (flareState.style || 'canon_spherical') === st.id;
+                  return (
+                    <button
+                      key={st.id}
+                      onClick={() =>
+                        onChangeFlareState && onChangeFlareState({ enabled: true, style: st.id })
+                      }
+                      style={{
+                        padding: '7px 8px',
+                        fontSize: '10.5px',
+                        fontWeight: 700,
+                        borderRadius: '5px',
+                        cursor: 'pointer',
+                        background: active ? 'rgba(245, 158, 11, 0.24)' : 'rgba(255,255,255,0.04)',
+                        border: `1px solid ${active ? '#fbbf24' : 'var(--border-subtle)'}`,
+                        color: active ? '#fde68a' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {st.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                  <span>Flare Intensity</span>
+                  <span style={{ fontFamily: 'var(--font-mono)' }}>{Math.round((flareState.intensity ?? 0.75) * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.0"
+                  max="1.8"
+                  step="0.05"
+                  value={flareState.intensity ?? 0.75}
+                  onChange={(e) =>
+                    onChangeFlareState &&
+                    onChangeFlareState({ enabled: true, intensity: parseFloat(e.target.value) })
+                  }
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#94a3b8', marginBottom: '2px' }}>
+                    <span>Streak Length</span>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>{Number(flareState.streakLength ?? 1.0).toFixed(2)}x</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.2"
+                    max="2.2"
+                    step="0.05"
+                    value={flareState.streakLength ?? 1.0}
+                    onChange={(e) =>
+                      onChangeFlareState &&
+                      onChangeFlareState({ enabled: true, streakLength: parseFloat(e.target.value) })
+                    }
+                  />
+                </div>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#94a3b8', marginBottom: '2px' }}>
+                    <span>Ghost Dispersal</span>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>{Number(flareState.ghostDispersal ?? 1.0).toFixed(2)}x</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.3"
+                    max="2.0"
+                    step="0.05"
+                    value={flareState.ghostDispersal ?? 1.0}
+                    onChange={(e) =>
+                      onChangeFlareState &&
+                      onChangeFlareState({ enabled: true, ghostDispersal: parseFloat(e.target.value) })
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* ================= TAB: AUDIO FX (UPLOAD MUSIC & MULTI-BAND REACTIVITY) ================= */}
+        {activeTab === 'audio' && (
+          <>
+            {/* Upload Custom Music & Transport Card */}
+            <div
+              style={{
+                background: 'linear-gradient(180deg, rgba(16, 185, 129, 0.14), rgba(15, 23, 42, 0.55))',
+                padding: '14px',
+                borderRadius: 'var(--radius-md)',
+                border: '1px solid rgba(52, 211, 153, 0.35)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+              }}
+            >
+              <input
+                ref={audioUploadRef}
+                type="file"
+                accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.webm"
+                multiple
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  if (e.target.files?.length && onUploadMusicFiles) {
+                    onUploadMusicFiles(e.target.files);
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                <div style={{ overflow: 'hidden' }}>
+                  <div style={{ fontSize: '11px', fontWeight: 800, color: '#34d399', letterSpacing: '0.5px' }}>
+                    NOW PLAYING / CUSTOM AUDIO
+                  </div>
+                  <div style={{ fontSize: '12px', fontWeight: 700, color: '#ffffff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {currentTrack?.title || 'No Track Selected'}
+                  </div>
+                </div>
+                <button
+                  onClick={() => onTogglePlayAudio && onTogglePlayAudio()}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    padding: '6px 12px',
+                    background: isPlayingAudio ? 'rgba(56, 189, 248, 0.25)' : 'linear-gradient(135deg, #0284c7, #38bdf8)',
+                    border: 'none',
+                    borderRadius: '6px',
+                    color: '#ffffff',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  {isPlayingAudio ? <Pause size={12} /> : <Play size={12} />}
+                  <span>{isPlayingAudio ? 'PAUSE' : 'PLAY'}</span>
+                </button>
+              </div>
+
+              <button
+                onClick={() => audioUploadRef.current?.click()}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '7px',
+                  padding: '9px 12px',
+                  background: 'rgba(16, 185, 129, 0.2)',
+                  border: '1px dashed rgba(52, 211, 153, 0.65)',
+                  borderRadius: '7px',
+                  color: '#6ee7b7',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                <Upload size={14} />
+                <span>Upload Your Own Music (MP3, WAV, FLAC, M4A)</span>
+              </button>
+            </div>
+
+            {/* Master Music Reactivity & 1-Click Presets */}
+            <div
+              style={{
+                background: 'linear-gradient(180deg, rgba(168, 85, 247, 0.14), rgba(15, 23, 42, 0.55))',
+                padding: '14px',
+                borderRadius: 'var(--radius-md)',
+                border: '1px solid rgba(192, 132, 252, 0.35)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Activity size={15} color="#c084fc" />
+                  <span style={{ fontSize: '12px', fontWeight: 800, color: '#ffffff' }}>
+                    MUSIC-REACTIVE SCENE ENGINE
+                  </span>
+                </div>
+                <button
+                  onClick={() =>
+                    onChangeAudioReactiveState &&
+                    onChangeAudioReactiveState({ enabled: !audioReactiveState.enabled })
+                  }
+                  style={{
+                    padding: '5px 10px',
+                    background: audioReactiveState.enabled
+                      ? 'linear-gradient(135deg, #9333ea, #c084fc)'
+                      : 'rgba(255, 255, 255, 0.08)',
+                    border: 'none',
+                    borderRadius: '6px',
+                    color: '#ffffff',
+                    fontSize: '10.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {audioReactiveState.enabled ? 'REACT ON' : 'OFF'}
+                </button>
+              </div>
+
+              {/* Live 4-Band Spectrum Meters */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' }}>
+                {[
+                  { label: 'SUB-BASS', val: audioTelemetry.subBass || 0, color: '#a855f7' },
+                  { label: 'LOW-MID', val: audioTelemetry.lowMid || 0, color: '#38bdf8' },
+                  { label: 'MIDS', val: audioTelemetry.mid || 0, color: '#10b981' },
+                  { label: 'TREBLE', val: audioTelemetry.treble || 0, color: '#f59e0b' },
+                ].map((band) => {
+                  const pct = Math.min(100, Math.round(band.val * 100));
+                  return (
+                    <div key={band.label} style={{ background: 'rgba(2, 6, 23, 0.6)', padding: '6px', borderRadius: '5px', border: '1px solid rgba(255,255,255,0.06)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '8.5px', fontFamily: 'var(--font-mono)', color: '#94a3b8', marginBottom: '4px' }}>
+                        <span>{band.label}</span>
+                        <span style={{ color: '#e2e8f0' }}>{pct}%</span>
+                      </div>
+                      <div style={{ height: '5px', background: 'rgba(255,255,255,0.08)', borderRadius: '999px', overflow: 'hidden' }}>
+                        <div style={{ width: `${pct}%`, height: '100%', background: band.color, transition: 'width 0.05s linear' }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* 1-Click Reactive Presets */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                {AUDIO_REACTIVE_PRESETS.map((p) => {
+                  const active = audioReactiveState.preset === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      onClick={() => onApplyAudioReactivePreset && onApplyAudioReactivePreset(p)}
+                      style={{
+                        padding: '8px 10px',
+                        background: active ? 'rgba(168, 85, 247, 0.22)' : 'rgba(15, 23, 42, 0.78)',
+                        border: `1px solid ${active ? '#c084fc' : 'rgba(255,255,255,0.08)'}`,
+                        borderRadius: '6px',
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '2px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontSize: '11px', fontWeight: 700, color: '#ffffff' }}>{p.name}</span>
+                        <span style={{ fontSize: '8.5px', fontWeight: 800, padding: '1px 6px', borderRadius: '4px', background: 'rgba(168, 85, 247, 0.22)', color: '#e9d5ff', fontFamily: 'var(--font-mono)' }}>
+                          {p.badge}
+                        </span>
+                      </div>
+                      <span style={{ fontSize: '9.5px', color: '#94a3b8' }}>{p.desc}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Sensitivity & Smoothing */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#cbd5e1', marginBottom: '3px' }}>
+                    <span>Reactivity Gain</span>
+                    <span style={{ fontFamily: 'var(--font-mono)', color: '#c084fc' }}>{Number(audioReactiveState.sensitivity ?? 1.0).toFixed(2)}x</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.2"
+                    max="2.5"
+                    step="0.05"
+                    value={audioReactiveState.sensitivity ?? 1.0}
+                    onChange={(e) =>
+                      onChangeAudioReactiveState &&
+                      onChangeAudioReactiveState({ sensitivity: parseFloat(e.target.value) })
+                    }
+                  />
+                </div>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#cbd5e1', marginBottom: '3px' }}>
+                    <span>Response Smoothing</span>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>{Math.round((audioReactiveState.smoothing ?? 0.72) * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.1"
+                    max="0.92"
+                    step="0.02"
+                    value={audioReactiveState.smoothing ?? 0.72}
+                    onChange={(e) =>
+                      onChangeAudioReactiveState &&
+                      onChangeAudioReactiveState({ smoothing: parseFloat(e.target.value) })
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Individual Reactive Element Toggles */}
+            <div
+              style={{
+                background: 'var(--bg-card)',
+                padding: '14px',
+                borderRadius: 'var(--radius-md)',
+                border: '1px solid var(--border-subtle)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+              }}
+            >
+              <div style={{ fontSize: '12px', fontWeight: 800, color: '#ffffff' }}>
+                REACTIVE SCENE ELEMENTS
+              </div>
+              {[
+                { key: 'studioLights', label: 'Studio, Rim & Tunnel Lights', desc: 'Sub-bass & mid pulse on key, rim, studio banks & arches' },
+                { key: 'colorShift', label: 'Spectrum Hue Color Cycle', desc: 'Smoothly sweeps rim bars, EQ ring & sky aurora hues' },
+                { key: 'vehicleLights', label: 'Headlights, Taillights & Underglow', desc: 'Strobes vehicle headlamps, brake bars & chassis neon' },
+                { key: 'equalizerRing', label: '3D 64-Bar Ground Equalizer Ring', desc: 'Holographic 3D FFT bar ring encircling the vehicle' },
+                { key: 'suspension', label: 'Sub-Bass Suspension / Plane Bounce', desc: 'Hydraulic chassis bounce on kicks & airborne wing rock' },
+                { key: 'atmosphere', label: 'Sky Aurora, Mist, God Rays & Flares', desc: 'Clouds, rolling vapor, bloom & flares breathe with treble' },
+                { key: 'cameraPulse', label: 'Camera Kick Punch & Beat Cuts', desc: 'Subtle FOV punch on kick hits & auto-reel beat cuts' },
+              ].map((item) => {
+                const active = Boolean(audioReactiveState.targets?.[item.key]);
+                return (
+                  <div
+                    key={item.key}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '10px',
+                      padding: '7px 9px',
+                      background: 'rgba(255,255,255,0.03)',
+                      borderRadius: '6px',
+                      border: '1px solid rgba(255,255,255,0.06)',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: '11px', fontWeight: 700, color: '#e2e8f0' }}>{item.label}</div>
+                      <div style={{ fontSize: '9.5px', color: '#94a3b8' }}>{item.desc}</div>
+                    </div>
+                    <button
+                      onClick={() =>
+                        onChangeAudioReactiveState &&
+                        onChangeAudioReactiveState({
+                          enabled: true,
+                          targets: { [item.key]: !active },
+                        })
+                      }
+                      style={{
+                        padding: '4px 10px',
+                        background: active ? 'rgba(168, 85, 247, 0.25)' : 'rgba(255, 255, 255, 0.06)',
+                        border: `1px solid ${active ? '#c084fc' : 'var(--border-subtle)'}`,
+                        borderRadius: '6px',
+                        color: active ? '#e9d5ff' : 'var(--text-muted)',
+                        fontSize: '10.5px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {active ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </>
         )}

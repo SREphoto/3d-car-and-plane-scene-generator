@@ -96,8 +96,70 @@ export default function App() {
     exposure: 1.0,
     floorWetness: 0.55,
     fogDensity: 0.003,
+    fogColor: '#03060c',
+    autoFogColor: true,
+    keyKelvin: 5600,
+    rimAzimuth: 180,
+    rimElevation: 32,
+    shadowSoftness: 1.5,
+    volumetricRays: 0.0,
     lightSweep: false,
     softboxIntensity: 2.5,
+  });
+
+  // Atmospheric Sky, Volumetric Clouds, Rolling Mist & Lens Flares
+  const [atmosphereState, setAtmosphereState] = useState({
+    enabled: false,
+    lockAcrossScenes: false,
+    presetId: 'off',
+    sunElevation: 12,
+    sunAzimuth: 135,
+    turbidity: 3.8,
+    rayleigh: 1.5,
+    horizonGlow: 1.0,
+    cloudCoverage: 0.45,
+    cloudDensity: 0.95,
+    cloudSpeed: 0.35,
+    mistEnabled: false,
+    mistDensity: 0.0,
+    mistHeight: 1.5,
+    mistSpeed: 0.35,
+  });
+
+  const [flareState, setFlareState] = useState({
+    enabled: false,
+    style: 'canon_spherical',
+    intensity: 0.75,
+    streakLength: 1.0,
+    ghostDispersal: 1.0,
+    haloScale: 1.0,
+  });
+
+  // Multi-Band Music Reactivity & Custom Uploads
+  const [customTracks, setCustomTracks] = useState([]);
+  const customTracksRef = useRef([]);
+  const [audioReactiveState, setAudioReactiveState] = useState({
+    enabled: true,
+    preset: 'cinema_pulse',
+    sensitivity: 1.0,
+    smoothing: 0.72,
+    targets: {
+      studioLights: true,
+      colorShift: false,
+      vehicleLights: true,
+      suspension: false,
+      equalizerRing: false,
+      atmosphere: true,
+      cameraPulse: true,
+    },
+  });
+  const [audioTelemetry, setAudioTelemetry] = useState({
+    subBass: 0,
+    lowMid: 0,
+    mid: 0,
+    treble: 0,
+    energy: 0,
+    isBeatHit: false,
   });
 
   const [dynamicsState, setDynamicsState] = useState({
@@ -175,8 +237,9 @@ export default function App() {
         setActiveShotId(shotId);
         setIsPlayingSequence(isSeq);
       },
-      onAudioFrame: ({ bars }) => {
+      onAudioFrame: ({ bars, subBass = 0, lowMid = 0, mid = 0, treble = 0, energy = 0, isBeatHit = false }) => {
         setAudioBars(bars);
+        setAudioTelemetry({ subBass, lowMid, mid, treble, energy, isBeatHit });
       },
       onVehiclePoseChange: (pose) => {
         setVehiclePose(pose);
@@ -186,6 +249,9 @@ export default function App() {
       },
       onSceneLightingSync: (synced) => {
         setLightingState((prev) => ({ ...prev, ...synced }));
+      },
+      onAtmosphereChange: (nextAtmos) => {
+        setAtmosphereState((prev) => ({ ...prev, ...nextAtmos }));
       },
       onDofChange: (nextDof) => {
         setLensState((prev) => ({ ...prev, ...nextDof }));
@@ -222,9 +288,28 @@ export default function App() {
     music.loadAndPlay(MUSIC_CATALOG[0].url, false);
 
     return () => {
+      customTracksRef.current.forEach((t) => {
+        if (t.url?.startsWith('blob:')) URL.revokeObjectURL(t.url);
+      });
       sm.dispose();
     };
   }, []);
+
+  const allTracks = [...customTracks, ...MUSIC_CATALOG];
+  customTracksRef.current = customTracks;
+
+  useEffect(() => {
+    if (!musicEngineRef.current) return;
+    musicEngineRef.current.onTrackEnded = () => {
+      const list = [...customTracksRef.current, ...MUSIC_CATALOG];
+      const idx = list.findIndex((t) => t.id === currentTrack?.id);
+      const next = list[(idx + 1) % list.length];
+      if (next) {
+        setCurrentTrack(next);
+        musicEngineRef.current?.loadAndPlay(next.url, true);
+      }
+    };
+  }, [currentTrack]);
 
   // Sync beatSyncEnabled with scene manager
   useEffect(() => {
@@ -499,11 +584,45 @@ export default function App() {
     }
   };
 
-  // Music Player Controls
+  // Music Player Controls & Custom Uploads
   const handleSelectTrack = (track) => {
     setCurrentTrack(track);
     if (musicEngineRef.current) {
       musicEngineRef.current.loadAndPlay(track.url, true);
+    }
+  };
+
+  const handleUploadMusicFiles = (fileList) => {
+    const files = Array.from(fileList || []).filter((f) =>
+      f && (f.type?.startsWith('audio/') || /\.(mp3|wav|flac|ogg|m4a|aac|webm)$/i.test(f.name))
+    );
+    if (files.length === 0) return;
+
+    const newTracks = files.map((file, i) => ({
+      id: `custom-${Date.now()}-${i}`,
+      title: file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '),
+      file: file.name,
+      url: URL.createObjectURL(file),
+      vibe: 'CUSTOM UPLOAD',
+      isCustom: true,
+    }));
+
+    setCustomTracks((prev) => [...newTracks, ...prev]);
+    handleSelectTrack(newTracks[0]);
+  };
+
+  const handleRemoveCustomTrack = (trackId) => {
+    const target = customTracks.find((t) => t.id === trackId);
+    if (target?.url?.startsWith('blob:')) {
+      URL.revokeObjectURL(target.url);
+    }
+    const remaining = customTracks.filter((t) => t.id !== trackId);
+    setCustomTracks(remaining);
+    if (currentTrack?.id === trackId) {
+      const nextList = [...remaining, ...MUSIC_CATALOG];
+      if (nextList[0]) {
+        handleSelectTrack(nextList[0]);
+      }
     }
   };
 
@@ -514,15 +633,98 @@ export default function App() {
   };
 
   const handlePrevTrack = () => {
-    const idx = MUSIC_CATALOG.findIndex((t) => t.id === currentTrack.id);
-    const prev = MUSIC_CATALOG[(idx - 1 + MUSIC_CATALOG.length) % MUSIC_CATALOG.length];
+    const idx = allTracks.findIndex((t) => t.id === currentTrack.id);
+    const prev = allTracks[(idx - 1 + allTracks.length) % allTracks.length];
     handleSelectTrack(prev);
   };
 
   const handleNextTrack = () => {
-    const idx = MUSIC_CATALOG.findIndex((t) => t.id === currentTrack.id);
-    const next = MUSIC_CATALOG[(idx + 1) % MUSIC_CATALOG.length];
+    const idx = allTracks.findIndex((t) => t.id === currentTrack.id);
+    const next = allTracks[(idx + 1) % allTracks.length];
     handleSelectTrack(next);
+  };
+
+  // Atmosphere, Sky, Clouds, Mist & Lens Flare Handlers
+  const handleChangeAtmosphereState = (patch) => {
+    setAtmosphereState((prev) => ({ ...prev, ...patch }));
+    if (sceneManagerRef.current) {
+      const next = sceneManagerRef.current.setAtmosphereState(patch);
+      setAtmosphereState(next);
+    }
+  };
+
+  const handleApplyAtmospherePreset = (preset) => {
+    if (!preset) return;
+    const atmosPatch = {
+      presetId: preset.id,
+      enabled: preset.enabled,
+      ...(preset.sunElevation !== undefined ? { sunElevation: preset.sunElevation } : {}),
+      ...(preset.sunAzimuth !== undefined ? { sunAzimuth: preset.sunAzimuth } : {}),
+      ...(preset.turbidity !== undefined ? { turbidity: preset.turbidity } : {}),
+      ...(preset.rayleigh !== undefined ? { rayleigh: preset.rayleigh } : {}),
+      ...(preset.horizonGlow !== undefined ? { horizonGlow: preset.horizonGlow } : {}),
+      ...(preset.cloudCoverage !== undefined ? { cloudCoverage: preset.cloudCoverage } : {}),
+      ...(preset.cloudDensity !== undefined ? { cloudDensity: preset.cloudDensity } : {}),
+      ...(preset.cloudSpeed !== undefined ? { cloudSpeed: preset.cloudSpeed } : {}),
+      mistEnabled: Boolean(preset.mistEnabled),
+      mistDensity: preset.mistDensity ?? 0,
+      mistHeight: preset.mistHeight ?? 1.5,
+      mistSpeed: preset.mistSpeed ?? 0.35,
+      ...(preset.fogDensity !== undefined ? { fogDensity: preset.fogDensity } : {}),
+      ...(preset.volumetricRays !== undefined ? { volumetricRays: preset.volumetricRays } : {}),
+    };
+    handleChangeAtmosphereState(atmosPatch);
+
+    if (preset.flareEnabled !== undefined) {
+      handleChangeFlareState({
+        enabled: Boolean(preset.flareEnabled),
+        ...(preset.flareStyle ? { style: preset.flareStyle } : {}),
+        ...(preset.flareIntensity !== undefined ? { intensity: preset.flareIntensity } : {}),
+      });
+    }
+  };
+
+  const handleResetAtmosphere = () => {
+    handleChangeAtmosphereState({
+      enabled: false,
+      presetId: 'off',
+      mistEnabled: false,
+      mistDensity: 0,
+      volumetricRays: 0,
+    });
+    handleChangeFlareState({ enabled: false });
+  };
+
+  const handleChangeFlareState = (patch) => {
+    setFlareState((prev) => ({ ...prev, ...patch }));
+    if (sceneManagerRef.current) {
+      const next = sceneManagerRef.current.setLensFlareState(patch);
+      setFlareState(next);
+    }
+  };
+
+  const handleChangeAudioReactiveState = (patch) => {
+    setAudioReactiveState((prev) => ({
+      ...prev,
+      ...patch,
+      targets: {
+        ...prev.targets,
+        ...(patch.targets || {}),
+      },
+    }));
+    if (sceneManagerRef.current) {
+      const next = sceneManagerRef.current.setAudioReactiveState(patch);
+      setAudioReactiveState(next);
+    }
+  };
+
+  const handleApplyAudioReactivePreset = (preset) => {
+    if (!preset) return;
+    handleChangeAudioReactiveState({
+      enabled: true,
+      preset: preset.id,
+      targets: preset.targets,
+    });
   };
 
   const handleSeek = (timeSec) => {
@@ -834,6 +1036,11 @@ export default function App() {
         cameraLenses={CAMERA_LENSES}
         onSelectLens={handleSelectLens}
         onOpenOptics={handleOpenOpticsDrawer}
+        atmosphereActive={Boolean(atmosphereState.enabled || atmosphereState.mistEnabled || flareState.enabled)}
+        onOpenAtmosphere={() => {
+          setStudioControlTab('atmosphere');
+          setRightOpen(true);
+        }}
       />
 
       {/* Left Drawer: Model & Scene Browser */}
@@ -926,14 +1133,31 @@ export default function App() {
           }
         }}
         beatSyncEnabled={beatSyncEnabled}
+        atmosphereState={atmosphereState}
+        onChangeAtmosphereState={handleChangeAtmosphereState}
+        onApplyAtmospherePreset={handleApplyAtmospherePreset}
+        onResetAtmosphere={handleResetAtmosphere}
+        flareState={flareState}
+        onChangeFlareState={handleChangeFlareState}
+        audioReactiveState={audioReactiveState}
+        onChangeAudioReactiveState={handleChangeAudioReactiveState}
+        onApplyAudioReactivePreset={handleApplyAudioReactivePreset}
+        audioTelemetry={audioTelemetry}
+        currentTrack={currentTrack}
+        isPlayingAudio={isPlayingAudio}
+        onTogglePlayAudio={handleTogglePlay}
+        onUploadMusicFiles={handleUploadMusicFiles}
       />
 
-      {/* Bottom Dock: 40-Track Soundtrack Deck */}
+      {/* Bottom Dock: Soundtrack & Custom Upload Deck */}
       <MusicDeck
         isOpen={musicOpen}
         onToggleOpen={() => setMusicOpen(!musicOpen)}
+        tracks={allTracks}
         currentTrack={currentTrack}
         onSelectTrack={handleSelectTrack}
+        onUploadFiles={handleUploadMusicFiles}
+        onRemoveCustomTrack={handleRemoveCustomTrack}
         isPlaying={isPlayingAudio}
         onTogglePlay={handleTogglePlay}
         onPrevTrack={handlePrevTrack}
@@ -945,6 +1169,11 @@ export default function App() {
         onChangeVolume={handleChangeVolume}
         beatSyncEnabled={beatSyncEnabled}
         onToggleBeatSync={() => setBeatSyncEnabled(!beatSyncEnabled)}
+        audioReactiveEnabled={audioReactiveState.enabled}
+        onOpenAudioReactive={() => {
+          setStudioControlTab('audio');
+          setRightOpen(true);
+        }}
         audioBars={audioBars}
       />
 

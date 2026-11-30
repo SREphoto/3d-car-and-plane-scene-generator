@@ -16,6 +16,7 @@ import {
   Gamepad2,
   RefreshCw,
   MousePointer2,
+  Sunrise,
 } from 'lucide-react';
 import { ASPECT_RATIOS } from '../recorder/VideoExporter';
 import { CARS_CATALOG, PLANES_CATALOG, PARTS_CATALOG } from '../data/catalog';
@@ -46,6 +47,8 @@ export function TopBar({
   cameraLenses = [],
   onSelectLens,
   onOpenOptics,
+  atmosphereActive = false,
+  onOpenAtmosphere,
 }) {
   return (
     <header
@@ -385,6 +388,31 @@ export function TopBar({
 
       {/* Right: Audio + Record + Studio Controls */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+        {/* Sky, Clouds, Mist & Lens Flares Quick Button */}
+        {onOpenAtmosphere && (
+          <button
+            onClick={onOpenAtmosphere}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '6px 10px',
+              background: atmosphereActive ? 'rgba(245, 158, 11, 0.2)' : 'rgba(255, 255, 255, 0.04)',
+              border: `1px solid ${atmosphereActive ? 'rgba(245, 158, 11, 0.5)' : 'rgba(255, 255, 255, 0.08)'}`,
+              borderRadius: 'var(--radius-sm)',
+              color: atmosphereActive ? '#fbbf24' : 'var(--text-secondary)',
+              fontSize: '11px',
+              fontWeight: 700,
+              cursor: 'pointer',
+              transition: 'all 0.12s ease',
+            }}
+            title="Sunrise/Sunset Sky, Volumetric Clouds, Mist, Fog & Cinema Lens Flares"
+          >
+            <Sunrise size={13} />
+            <span>SKY / FLARE</span>
+          </button>
+        )}
+
         {/* Beat Sync Toggle */}
         <button
           onClick={() => setBeatSyncEnabled(!beatSyncEnabled)}

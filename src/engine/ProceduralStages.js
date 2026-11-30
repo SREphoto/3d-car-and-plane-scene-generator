@@ -446,9 +446,13 @@ export function buildProLightingStudioStage(renderer, initialState = {}) {
   coveGeo.setAttribute('uv', new THREE.Float32BufferAttribute(coveUv, 2));
   coveGeo.setIndex(coveIdx);
   coveGeo.computeVertexNormals();
+  const enclosureGroup = new THREE.Group();
+  enclosureGroup.name = 'StudioCycloramaEnclosure';
+  group.add(enclosureGroup);
+
   const rearCoveMesh = new THREE.Mesh(coveGeo, cycWallMat);
   rearCoveMesh.receiveShadow = true;
-  group.add(rearCoveMesh);
+  enclosureGroup.add(rearCoveMesh);
 
   // Side acoustic studio walls & ceiling truss grid
   const darkTrussMat = new THREE.MeshStandardMaterial({ color: 0x161920, roughness: 0.45, metalness: 0.78 });
@@ -457,7 +461,7 @@ export function buildProLightingStudioStage(renderer, initialState = {}) {
     sWall.position.set(sx, 4.9, -2);
     sWall.rotation.y = sx < 0 ? Math.PI / 2 : -Math.PI / 2;
     sWall.receiveShadow = true;
-    group.add(sWall);
+    enclosureGroup.add(sWall);
   }
   const ceilingMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(36, 46),
@@ -465,12 +469,12 @@ export function buildProLightingStudioStage(renderer, initialState = {}) {
   );
   ceilingMesh.rotation.x = Math.PI / 2;
   ceilingMesh.position.set(0, 9.8, -2);
-  group.add(ceilingMesh);
+  enclosureGroup.add(ceilingMesh);
 
   for (let z = -14; z <= 10; z += 6) {
     const beam = new THREE.Mesh(new THREE.BoxGeometry(33.5, 0.22, 0.22), darkTrussMat);
     beam.position.set(0, 8.6, z);
-    group.add(beam);
+    enclosureGroup.add(beam);
   }
 
   // --- OPTIONAL MOTORIZED TURNTABLE PLINTH (flush top at Y = 0.000m!) ---
@@ -954,12 +958,56 @@ export function buildProLightingStudioStage(renderer, initialState = {}) {
     return { ...state };
   }
 
+  function applyAudioPulse(audioFrame = null, elapsed = 0, colorShift = false) {
+    if (!audioFrame) {
+      applyStudioState({});
+      return;
+    }
+    const sub = audioFrame.subBass || 0;
+    const mid = audioFrame.mid || 0;
+    const treb = audioFrame.treble || 0;
+    const beat = audioFrame.beatImpulse || 0;
+
+    const lInt = Math.max(0, Number(state.leftRimIntensity) ?? 1.2);
+    const rInt = Math.max(0, Number(state.rightRimIntensity) ?? 1.2);
+    const ohInt = Math.max(0, Number(state.overheadIntensity) ?? 1.5);
+    const ringInt = Math.max(0, Number(state.ringLightIntensity) ?? 0.0);
+
+    const lCol = new THREE.Color(state.leftRimColor || '#e8f2ff');
+    const rCol = new THREE.Color(state.rightRimColor || '#fff3e6');
+    if (colorShift) {
+      lCol.setHSL((elapsed * 0.16) % 1.0, 0.9, 0.56);
+      rCol.setHSL((elapsed * 0.16 + 0.5) % 1.0, 0.9, 0.56);
+    }
+
+    const rimBoost = 1.0 + sub * 0.85 + beat * 0.95;
+    leftStrip.spot.color.copy(lCol);
+    leftStrip.spot.intensity = lInt * 11.5 * rimBoost;
+    leftStrip.mat.color.copy(lCol).multiplyScalar(0.25 + lInt * 3.4 * rimBoost);
+
+    rightStrip.spot.color.copy(rCol);
+    rightStrip.spot.intensity = rInt * 11.5 * rimBoost;
+    rightStrip.mat.color.copy(rCol).multiplyScalar(0.25 + rInt * 3.4 * rimBoost);
+
+    overheadSpot.intensity = ohInt * 12.5 * (1.0 + mid * 0.45);
+    if (ringInt > 0.02) {
+      ringSpot.intensity = ringInt * 13.0 * (1.0 + treb * 0.75 + beat * 0.5);
+    }
+    trimRingMat.color.copy(lCol).lerp(rCol, 0.5).multiplyScalar(1.8 + sub * 3.2 + beat * 2.5);
+  }
+
+  function setSkyOpenMode(isSkyOpen) {
+    enclosureGroup.visible = !isSkyOpen;
+  }
+
   applyStudioState(state);
 
   return {
     group,
     turntableGroup,
     applyStudioState,
+    applyAudioPulse,
+    setSkyOpenMode,
     getState: () => ({ ...state }),
   };
 }

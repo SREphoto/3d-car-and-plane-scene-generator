@@ -49,6 +49,8 @@ export class CameraDirector {
     this.referenceFov = 42;
     this.baseFov = 42;
     this.focalLengthMm = 31; // ~42 deg vertical FOV on full-frame
+    this.audioFovOffset = 0;
+    this._hadAudioFovOffset = false;
     this.baseMaxDistance = 420;
     this.bounds = { w: 2.2, h: 1.4, d: 4.8 };
     this.subjectYOffset = 0;
@@ -500,6 +502,11 @@ export class CameraDirector {
     }
 
     if (this.activeShotId === 'free_orbit') {
+      if (Math.abs(this.audioFovOffset) > 0.005 || this._hadAudioFovOffset) {
+        this._hadAudioFovOffset = Math.abs(this.audioFovOffset) > 0.005;
+        this.camera.fov = Math.max(5, this.baseFov + this.audioFovOffset);
+        this.camera.updateProjectionMatrix();
+      }
       this.controls.update();
       return;
     }
@@ -784,6 +791,9 @@ export class CameraDirector {
 
     this._applyFramingOffset(localCam, localTarget, subjectBobY, distScale, azDeg, elDeg);
     this._applySubjectFrame(localCam, localTarget);
+    if (Math.abs(this.audioFovOffset) > 0.005) {
+      this.camera.fov = Math.max(5, this.camera.fov + this.audioFovOffset);
+    }
     this.camera.updateProjectionMatrix();
     this.camera.lookAt(this.controls.target);
   }

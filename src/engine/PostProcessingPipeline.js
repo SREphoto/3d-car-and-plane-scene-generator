@@ -234,6 +234,149 @@ class OpticalBokehPass extends Pass {
   }
 }
 
+const OpticalLensFlareShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uAspect: { value: 1.777 },
+    uLightScreenPos: { value: new THREE.Vector2(0.5, 0.5) },
+    uLightColor: { value: new THREE.Color('#ffd49e') },
+    uIntensity: { value: 0.0 },
+    uStyle: { value: 0.0 }, // 0=canon_spherical, 1=blue_anamorphic, 2=gold_anamorphic, 3=sunstar_f11
+    uFStop: { value: 2.8 },
+    uStreakLength: { value: 1.0 },
+    uGhostDispersal: { value: 1.0 },
+    uHaloScale: { value: 1.0 },
+    uAudioBoost: { value: 0.0 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    precision highp float;
+
+    uniform sampler2D tDiffuse;
+    uniform float uAspect;
+    uniform vec2 uLightScreenPos;
+    uniform vec3 uLightColor;
+    uniform float uIntensity;
+    uniform float uStyle;
+    uniform float uFStop;
+    uniform float uStreakLength;
+    uniform float uGhostDispersal;
+    uniform float uHaloScale;
+    uniform float uAudioBoost;
+
+    varying vec2 vUv;
+
+    float irisDisc(vec2 uv, vec2 center, float radius, float aspect, float stopNorm) {
+      vec2 d = (uv - center) * vec2(aspect, 1.0);
+      float a = atan(d.y, d.x);
+      float poly = mix(1.0, 0.91 + 0.09 * cos(a * 7.0), stopNorm);
+      float r = length(d) / max(0.004, radius * poly);
+      if (r >= 1.0) return 0.0;
+      float edge = smoothstep(1.0, 0.72, r);
+      float ring = mix(0.32, 1.0, smoothstep(0.45, 0.93, r));
+      return edge * ring;
+    }
+
+    void main() {
+      vec4 tex = texture2D(tDiffuse, vUv);
+      if (uIntensity <= 0.001) {
+        gl_FragColor = tex;
+        return;
+      }
+
+      vec2 aspectScale = vec2(uAspect, 1.0);
+      vec2 delta = (vUv - uLightScreenPos) * aspectScale;
+      float dist = length(delta);
+      float angle = atan(delta.y, delta.x);
+      float stopNorm = clamp((uFStop - 1.2) / 14.8, 0.0, 1.0);
+
+      bool isBlueAna = (abs(uStyle - 1.0) < 0.25);
+      bool isGoldAna = (abs(uStyle - 2.0) < 0.25);
+      bool isSunstar = (abs(uStyle - 3.0) < 0.25);
+
+      // 1. Solar / Emitter Core Halation + Contre-Jour Veiling Glare
+      float haloS = max(0.35, uHaloScale);
+      float coreGlow = exp(-dist * 13.5 / haloS) * 0.65;
+      float veilGlare = exp(-dist * 2.5 / haloS) * 0.14;
+      vec3 flareCol = uLightColor * (coreGlow + veilGlare);
+
+      // Rainbow Fresnel outer halo ring
+      float ringDist = abs(dist - 0.34 * haloS);
+      float outerRing = exp(-ringDist * ringDist * 190.0) * 0.22;
+      vec3 spectrumHalo = vec3(
+        exp(-pow((dist - 0.355 * haloS) * 16.0, 2.0)),
+        exp(-pow((dist - 0.340 * haloS) * 16.0, 2.0)),
+        exp(-pow((dist - 0.325 * haloS) * 16.0, 2.0))
+      );
+      flareCol += spectrumHalo * uLightColor * 0.18 + uLightColor * outerRing;
+
+      // 2. 18-Blade Aperture Diffraction Sunstar (tightens at narrow f-stops)
+      float effectiveStop = max(stopNorm, isSunstar ? 0.88 : 0.0);
+      float starPower = mix(6.0, 42.0, effectiveStop);
+      float starDecay = mix(7.5, 2.9, effectiveStop);
+      float starRays = pow(abs(cos(angle * 9.0)), starPower) * exp(-dist * starDecay);
+      vec3 starCol = mix(uLightColor, vec3(1.0, 0.95, 0.88), 0.42);
+      flareCol += starCol * starRays * (0.26 + 1.05 * effectiveStop);
+
+      // 3. Anamorphic Optical Streak (ARRI Blue / Panavision Gold / Subtle Spherical)
+      float streakBias = (isBlueAna || isGoldAna) ? 1.0 : (isSunstar ? 0.16 : 0.32);
+      float sLen = max(0.15, uStreakLength * ((isBlueAna || isGoldAna) ? 0.88 : 0.38));
+      float sx = abs(delta.x) / sLen;
+      float sy = abs(delta.y) / ((isBlueAna || isGoldAna) ? 0.0085 : 0.015);
+      float streakCore = exp(-sy * 1.8) * exp(-sx * 2.6);
+      float streakWide = exp(-abs(delta.y) * 26.0) * exp(-sx * 1.4) * 0.42;
+      vec3 streakTint = isBlueAna
+        ? vec3(0.24, 0.65, 1.38)
+        : (isGoldAna ? vec3(1.38, 0.78, 0.24) : mix(uLightColor, vec3(0.86, 0.93, 1.0), 0.48));
+      flareCol += streakTint * (streakCore + streakWide) * streakBias * 0.76;
+
+      // 4. 7 Multi-Coated Internal Lens Element Iris Ghosts along optical axis
+      vec2 axis = vec2(0.5) - uLightScreenPos;
+      float disp = max(0.25, uGhostDispersal);
+
+      float gOffset[7];
+      gOffset[0] = 0.35; gOffset[1] = 0.62; gOffset[2] = 0.88;
+      gOffset[3] = 1.24; gOffset[4] = 1.56; gOffset[5] = 1.92; gOffset[6] = 2.35;
+
+      float gSize[7];
+      gSize[0] = 0.042; gSize[1] = 0.072; gSize[2] = 0.028;
+      gSize[3] = 0.095; gSize[4] = 0.052; gSize[5] = 0.135; gSize[6] = 0.068;
+
+      vec3 gTint[7];
+      gTint[0] = vec3(0.32, 0.75, 1.05);
+      gTint[1] = vec3(0.45, 0.95, 0.72);
+      gTint[2] = vec3(1.05, 0.72, 0.35);
+      gTint[3] = vec3(0.65, 0.48, 1.05);
+      gTint[4] = vec3(0.35, 0.88, 0.95);
+      gTint[5] = vec3(0.95, 0.52, 0.65);
+      gTint[6] = vec3(0.55, 0.82, 1.05);
+
+      for (int i = 0; i < 7; i++) {
+        float t = gOffset[i] * disp;
+        vec2 cR = uLightScreenPos + axis * (t * 0.975);
+        vec2 cG = uLightScreenPos + axis * t;
+        vec2 cB = uLightScreenPos + axis * (t * 1.025);
+        float rad = gSize[i] * haloS;
+        vec3 disc = vec3(
+          irisDisc(vUv, cR, rad, uAspect, stopNorm),
+          irisDisc(vUv, cG, rad, uAspect, stopNorm),
+          irisDisc(vUv, cB, rad, uAspect, stopNorm)
+        );
+        flareCol += disc * gTint[i] * uLightColor * 0.22;
+      }
+
+      float gain = uIntensity * (1.0 + uAudioBoost * 0.55);
+      gl_FragColor = vec4(tex.rgb + flareCol * gain, tex.a);
+    }
+  `,
+};
+
 const CinematicGradeShader = {
   uniforms: {
     tDiffuse: { value: null },
@@ -351,6 +494,12 @@ export class PostProcessingPipeline {
     );
     this.composer.addPass(this.bloomPass);
 
+    // Linear-HDR Optical Cinema Lens Flare Pass (runs BEFORE ACES OutputPass!)
+    this.lensFlarePass = new ShaderPass(OpticalLensFlareShader);
+    this.lensFlarePass.enabled = false;
+    this.lensFlarePass.uniforms.uAspect.value = size.x / Math.max(1, size.y);
+    this.composer.addPass(this.lensFlarePass);
+
     // Tone-map linear HDR -> sRGB via ACES Filmic BEFORE display-referred film grading
     this.outputPass = new OutputPass();
     this.composer.addPass(this.outputPass);
@@ -374,6 +523,9 @@ export class PostProcessingPipeline {
       );
     } else {
       this.bloomPass.resolution.set(width, height);
+    }
+    if (this.lensFlarePass) {
+      this.lensFlarePass.uniforms.uAspect.value = width / Math.max(1, height);
     }
   }
 
@@ -439,6 +591,71 @@ export class PostProcessingPipeline {
 
   setBlackLevel(val) {
     this.gradePass.uniforms.uBlackLevel.value = val;
+  }
+
+  setLensFlareConfig({
+    enabled,
+    screenX,
+    screenY,
+    color,
+    effectiveIntensity,
+    style,
+    fStop,
+    streakLength,
+    ghostDispersal,
+    haloScale,
+    audioBoost,
+  } = {}) {
+    if (!this.lensFlarePass) return;
+    const u = this.lensFlarePass.uniforms;
+    if (typeof enabled === 'boolean') {
+      this.lensFlarePass.enabled = enabled;
+    }
+    if (typeof screenX === 'number' && typeof screenY === 'number') {
+      u.uLightScreenPos.value.set(screenX, screenY);
+    }
+    if (color) {
+      u.uLightColor.value.copy(color);
+    }
+    if (typeof effectiveIntensity === 'number' && Number.isFinite(effectiveIntensity)) {
+      u.uIntensity.value = Math.max(0, effectiveIntensity);
+    }
+    if (typeof style === 'string') {
+      const styleMap = {
+        canon_spherical: 0,
+        blue_anamorphic: 1,
+        gold_anamorphic: 2,
+        sunstar_f11: 3,
+      };
+      u.uStyle.value = styleMap[style] ?? 0;
+    } else if (typeof style === 'number') {
+      u.uStyle.value = style;
+    }
+    if (typeof fStop === 'number' && Number.isFinite(fStop)) {
+      u.uFStop.value = Math.max(1.2, Math.min(22.0, fStop));
+    }
+    if (typeof streakLength === 'number' && Number.isFinite(streakLength)) {
+      u.uStreakLength.value = Math.max(0.1, Math.min(2.5, streakLength));
+    }
+    if (typeof ghostDispersal === 'number' && Number.isFinite(ghostDispersal)) {
+      u.uGhostDispersal.value = Math.max(0.2, Math.min(2.5, ghostDispersal));
+    }
+    if (typeof haloScale === 'number' && Number.isFinite(haloScale)) {
+      u.uHaloScale.value = Math.max(0.3, Math.min(2.5, haloScale));
+    }
+    if (typeof audioBoost === 'number' && Number.isFinite(audioBoost)) {
+      u.uAudioBoost.value = Math.max(0, Math.min(2.0, audioBoost));
+    }
+  }
+
+  getLensFlareState() {
+    const u = this.lensFlarePass?.uniforms;
+    return {
+      enabled: Boolean(this.lensFlarePass?.enabled),
+      intensity: u?.uIntensity?.value ?? 0,
+      style: u?.uStyle?.value ?? 0,
+      fStop: u?.uFStop?.value ?? 2.8,
+    };
   }
 
   dispose() {

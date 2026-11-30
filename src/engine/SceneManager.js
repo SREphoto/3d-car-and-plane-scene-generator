@@ -208,6 +208,39 @@ export class SceneManager {
     this.loadToken = 0;
     this.sceneLoadToken = 0;
     this.windTunnelFan = null;
+    this.baseBloomStrength = 0.16;
+
+    this.flareState = {
+      enabled: false,
+      style: 'canon_spherical',
+      intensity: 0.75,
+      streakLength: 1.0,
+      ghostDispersal: 1.0,
+      haloScale: 1.0,
+      visibility: 0,
+    };
+    this._flareRaycaster = new THREE.Raycaster();
+    this._flareEmitterPos = new THREE.Vector3();
+    this._flareProj = new THREE.Vector3();
+    this._flareRayNdc = new THREE.Vector2();
+    this._smoothedFlareVis = 0;
+
+    this.audioReactiveState = {
+      enabled: true,
+      preset: 'cinema_pulse',
+      sensitivity: 1.0,
+      smoothing: 0.72,
+      targets: {
+        studioLights: true,
+        colorShift: false,
+        vehicleLights: true,
+        suspension: false,
+        equalizerRing: false,
+        atmosphere: true,
+        cameraPulse: true,
+      },
+    };
+    this._wasProStudioAudioModulated = false;
 
     this.clock = new THREE.Clock();
     this.elapsed = 0;
@@ -503,6 +536,7 @@ export class SceneManager {
       this.activeSubjectBounds = bounds;
       this.vehicleDynamics.bindSubject(rootGroup, mode, bounds, this.subjectHolder);
       this.cameraDirector.setBounds(bounds, mode);
+      this.lightingRig.atmosphere?.setSubjectBounds(bounds);
       if (modeChanged) {
         this.cameraDirector.resetToHeroIso();
       }
@@ -542,6 +576,9 @@ export class SceneManager {
 
     if (this.callbacks.onSceneLightingSync && appliedProfile) {
       this.callbacks.onSceneLightingSync(this.lightingRig.state);
+    }
+    if (this.callbacks.onAtmosphereChange) {
+      this.callbacks.onAtmosphereChange({ ...this.lightingRig.skyState });
     }
 
     // Reset vehicle to scene's hero staging point when changing scenes
@@ -723,12 +760,15 @@ export class SceneManager {
                   tex.generateMipmaps = true;
                   tex.needsUpdate = true;
                 }
-                return new THREE.MeshBasicMaterial({
+                const baseCol = tex ? new THREE.Color(1.05, 1.05, 1.05) : (m.color || new THREE.Color('#cccccc')).clone();
+                const basicMat = new THREE.MeshBasicMaterial({
                   map: tex,
                   // Gentle 1.05 linear boost compensates for OutputPass ACES Filmic rolloff
                   // so sunlit travertine & stone match Sketchfab's exact unlit brightness
-                  color: tex ? new THREE.Color(1.05, 1.05, 1.05) : (m.color || new THREE.Color('#cccccc')),
+                  color: baseCol,
                 });
+                basicMat.userData.baseUnlitColor = baseCol.clone();
+                return basicMat;
               });
               child.material = Array.isArray(child.material) ? upgraded : upgraded[0];
             });
@@ -973,6 +1013,10 @@ export class SceneManager {
           }
           this.lightingRig.updateSubjectFocus(this.subjectHolder.position);
           this.refreshSceneReflectionProbe(this.subjectHolder.position);
+          if (this.lightingRig.skyState.lockAcrossScenes && this.lightingRig.skyState.enabled) {
+            const res = this.lightingRig.applyAtmosphereState({}, { refreshIBL: true });
+            this._syncDayPhotogrammetryTint(res?.solarColors);
+          }
           this.cameraDirector.setSceneId(sceneItem.id);
           this.vehicleController._emitPose();
         }
@@ -992,6 +1036,7 @@ export class SceneManager {
         } else {
           this.proStudioInstance.applyStudioState(this.proStudioState);
         }
+        this.proStudioInstance.setSkyOpenMode?.(Boolean(this.lightingRig.skyState.enabled));
         this.proStudioInstance.turntableGroup.rotation.y = this.subjectHolder.rotation.y;
         this.locationHolder.add(this.proStudioInstance.group);
         this.proStudioInstance.group.updateMatrixWorld(true);
@@ -1027,6 +1072,9 @@ export class SceneManager {
       }
       this.lightingRig.updateSubjectFocus(this.subjectHolder.position);
       this.refreshSceneReflectionProbe(this.subjectHolder.position);
+      if (this.lightingRig.skyState.lockAcrossScenes && this.lightingRig.skyState.enabled) {
+        this.lightingRig.applyAtmosphereState({}, { refreshIBL: true });
+      }
       this.cameraDirector.setSceneId(sceneItem.id);
       this.vehicleController._emitPose();
     }
@@ -1087,6 +1135,9 @@ export class SceneManager {
       fStop: this.lensState.fStop,
       focusDistance: focusDist,
       bokehBoost: this.lensState.bokehBoost,
+    });
+    this.pipeline.setLensFlareConfig({
+      fStop: this.lensState.fStop,
     });
 
     if (this.callbacks.onDofChange) {
@@ -1241,6 +1292,192 @@ export class SceneManager {
     }
   }
 
+  _syncDayPhotogrammetryTint(solarColors = null) {
+    if (!DAY_PHOTOGRAMMETRY_SCENES.has(this.activeSceneId)) return;
+    const skyOn = Boolean(this.lightingRig?.skyState?.enabled && solarColors);
+    const tint = skyOn
+      ? solarColors.sunColor
+          .clone()
+          .lerp(new THREE.Color('#ffffff'), 0.25)
+          .multiplyScalar(THREE.MathUtils.clamp(solarColors.sunIntensity / 2.6, 0.38, 1.08))
+      : null;
+
+    this.locationHolder.traverse((child) => {
+      if (!child.isMesh || !child.material) return;
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of mats) {
+        if (!m || !m.userData?.baseUnlitColor) continue;
+        if (tint) {
+          m.color.copy(m.userData.baseUnlitColor).multiply(tint);
+        } else {
+          m.color.copy(m.userData.baseUnlitColor);
+        }
+      }
+    });
+  }
+
+  // --- Physically-Based Atmosphere, Volumetric Clouds, Ground Mist & Fog ---
+  setAtmosphereState(patch = {}) {
+    const res = this.lightingRig.applyAtmosphereState(patch);
+    this._syncDayPhotogrammetryTint(res?.solarColors);
+    if (this.activeSceneId === 'pro_lighting_studio' && this.proStudioInstance) {
+      this.proStudioInstance.setSkyOpenMode?.(Boolean(this.lightingRig.skyState.enabled));
+    }
+
+    if (this.callbacks.onSceneLightingSync) {
+      this.callbacks.onSceneLightingSync({ ...this.lightingRig.state });
+    }
+    if (this.callbacks.onAtmosphereChange) {
+      this.callbacks.onAtmosphereChange({ ...this.lightingRig.skyState });
+    }
+    return { ...this.lightingRig.skyState };
+  }
+
+  // --- Linear-HDR Optical Cinema Lens Flares ---
+  setLensFlareState(patch = {}) {
+    this.flareState = {
+      ...this.flareState,
+      ...patch,
+    };
+    if (!this.flareState.enabled) {
+      this._smoothedFlareVis = 0;
+      this.pipeline.setLensFlareConfig({
+        enabled: false,
+        effectiveIntensity: 0,
+      });
+    } else {
+      this.pipeline.setLensFlareConfig({
+        enabled: true,
+        style: this.flareState.style,
+        streakLength: this.flareState.streakLength,
+        ghostDispersal: this.flareState.ghostDispersal,
+        haloScale: this.flareState.haloScale,
+        fStop: this.lensState.fStop || 2.8,
+      });
+    }
+    return { ...this.flareState };
+  }
+
+  // --- Multi-Band Music Reactivity ---
+  setAudioReactiveState(patch = {}) {
+    this.audioReactiveState = {
+      ...this.audioReactiveState,
+      ...patch,
+      targets: {
+        ...this.audioReactiveState.targets,
+        ...(patch.targets || {}),
+      },
+    };
+    if (this.musicEngine) {
+      this.musicEngine.reactivitySensitivity = this.audioReactiveState.sensitivity;
+      this.musicEngine.reactivitySmoothing = this.audioReactiveState.smoothing;
+      this.musicEngine.musicReactiveEnabled = this.audioReactiveState.enabled;
+    }
+    const eqOn = Boolean(
+      this.audioReactiveState.enabled && this.audioReactiveState.targets.equalizerRing
+    );
+    this.lightingRig.atmosphere?.setEqualizerEnabled(eqOn);
+
+    if (!this.audioReactiveState.enabled) {
+      this.enhancer.resetAudioPulse();
+      this.cameraDirector.audioFovOffset = 0;
+      this.pipeline.setBloom(this.baseBloomStrength);
+      this.pipeline.setLensFlareConfig({ audioBoost: 0 });
+      if (this._wasProStudioAudioModulated) {
+        this.proStudioInstance?.applyAudioPulse?.(null);
+        this._wasProStudioAudioModulated = false;
+      }
+    }
+    return {
+      ...this.audioReactiveState,
+      targets: { ...this.audioReactiveState.targets },
+    };
+  }
+
+  _updateLensFlare(dt, audioSample = null) {
+    if (!this.flareState.enabled) return;
+
+    let emitterColor;
+    let horizonVis = 1.0;
+
+    if (this.lightingRig.skyState.enabled && this.lightingRig.atmosphere) {
+      const sunDir = this.lightingRig.atmosphere.skyUniforms.uSunDir.value;
+      horizonVis = THREE.MathUtils.smoothstep(sunDir.y, -0.04, 0.04);
+      this._flareEmitterPos.copy(this.subjectHolder.position).addScaledVector(sunDir, 1400);
+      emitterColor = this.lightingRig.atmosphere.skyUniforms.uSunColor.value;
+    } else {
+      const keyDir = this.lightingRig.activeKeyOffset.clone();
+      if (keyDir.lengthSq() < 1e-4) keyDir.set(12, 18, -12);
+      keyDir.normalize();
+      this._flareEmitterPos.copy(this.subjectHolder.position).addScaledVector(keyDir, 55);
+      emitterColor = this.lightingRig.keyLight.color;
+    }
+
+    this._flareProj.copy(this._flareEmitterPos).project(this.camera);
+    const behind = this._flareProj.z > 1.0 || this._flareProj.z < -1.0;
+    const maxCoord = Math.max(Math.abs(this._flareProj.x), Math.abs(this._flareProj.y));
+    const edgeFade = behind ? 0.0 : 1.0 - THREE.MathUtils.smoothstep(maxCoord, 1.05, 1.48);
+
+    let unoccludedRatio = 0.0;
+    if (edgeFade * horizonVis > 0.01) {
+      const emitterDist = this.camera.position.distanceTo(this._flareEmitterPos);
+      const candidates = [this.subjectHolder, this.locationHolder].filter(Boolean);
+      const offsets = [
+        [0, 0],
+        [0.008, 0],
+        [-0.008, 0],
+        [0, 0.008],
+        [0, -0.008],
+      ];
+      let clearRays = 0;
+      for (const [ox, oy] of offsets) {
+        this._flareRayNdc.set(this._flareProj.x + ox, this._flareProj.y + oy);
+        this._flareRaycaster.setFromCamera(this._flareRayNdc, this.camera);
+        const hits = this._flareRaycaster.intersectObjects(candidates, true);
+        const occluded = hits.some(
+          (h) =>
+            h.object &&
+            h.object.visible &&
+            h.distance < emitterDist - 0.5 &&
+            h.object.name !== 'VehicleContactAOShadow' &&
+            h.object.name !== 'VehicleDirectionalShadowCatcher' &&
+            h.object.name !== 'AtmosphericSkyCloudDome' &&
+            h.object.name !== 'OutdoorPhotogrammetrySkyDome' &&
+            !(h.object.material?.transparent && (h.object.material?.opacity ?? 1) < 0.35)
+        );
+        if (!occluded) clearRays++;
+      }
+      unoccludedRatio = clearRays / offsets.length;
+    }
+
+    const targetVis = unoccludedRatio * edgeFade * horizonVis;
+    this._smoothedFlareVis = THREE.MathUtils.lerp(
+      this._smoothedFlareVis,
+      targetVis,
+      Math.min(1, Math.max(0.05, dt * 14))
+    );
+    this.flareState.visibility = this._smoothedFlareVis;
+
+    const audioBoost =
+      audioSample && this.audioReactiveState.enabled && this.audioReactiveState.targets.atmosphere
+        ? (audioSample.treble || 0) * 0.65 + (audioSample.beatImpulse || 0) * 0.45
+        : 0;
+
+    this.pipeline.setLensFlareConfig({
+      enabled: true,
+      screenX: this._flareProj.x * 0.5 + 0.5,
+      screenY: this._flareProj.y * 0.5 + 0.5,
+      color: emitterColor,
+      effectiveIntensity: this.flareState.intensity * this._smoothedFlareVis,
+      style: this.flareState.style,
+      fStop: this.lensState.fStop || 2.8,
+      streakLength: this.flareState.streakLength,
+      ghostDispersal: this.flareState.ghostDispersal,
+      haloScale: this.flareState.haloScale,
+      audioBoost,
+    });
+  }
+
   // --- Vehicle Placement & Driving API for UI ---
   setTransformMode(mode) {
     this.vehicleController.setMode(mode);
@@ -1287,7 +1524,10 @@ export class SceneManager {
   }
 
   setPostProcessing({ bloom, vignette, contrast, blackLevel }) {
-    if (bloom !== undefined) this.pipeline.setBloom(bloom);
+    if (bloom !== undefined) {
+      this.baseBloomStrength = bloom;
+      this.pipeline.setBloom(bloom);
+    }
     if (vignette !== undefined) this.pipeline.setVignette(vignette);
     if (contrast !== undefined) this.pipeline.setContrast(contrast);
     if (blackLevel !== undefined) this.pipeline.setBlackLevel(blackLevel);
@@ -1305,15 +1545,36 @@ export class SceneManager {
       this.vehicleController.setRecordingSuppressed(isRecording);
     }
 
-    // 1. Sample Web Audio FFT & Beat-Sync
+    // 1. Sample Web Audio FFT & Multi-Band Beat-Sync
+    let audioSample = null;
     if (this.musicEngine) {
-      const audioSample = this.musicEngine.sampleAudioFrame();
-      this.lightingRig.beatPulse = audioSample.bassPulse;
+      audioSample = this.musicEngine.sampleAudioFrame(dt);
+      if (this.callbacks.onAudioFrame) {
+        this.callbacks.onAudioFrame(audioSample);
+      }
+    }
+
+    const reactiveActive = Boolean(
+      this.audioReactiveState.enabled && this.musicEngine?.isPlaying && audioSample
+    );
+    const audioTargets = reactiveActive ? this.audioReactiveState.targets : null;
+
+    this.lightingRig.beatPulse =
+      reactiveActive && audioTargets?.studioLights
+        ? audioSample.bassPulse
+        : this.beatCutEnabled && audioSample
+        ? audioSample.bassPulse * 0.45
+        : 0;
+
+    if (reactiveActive && audioTargets?.cameraPulse) {
+      this.cameraDirector.audioFovOffset = -(audioSample.beatImpulse || 0) * 1.5;
       if (audioSample.isBeatHit && this.beatCutEnabled) {
         this.cameraDirector.triggerBeatCut();
       }
-      if (this.callbacks.onAudioFrame) {
-        this.callbacks.onAudioFrame(audioSample);
+    } else {
+      this.cameraDirector.audioFovOffset = 0;
+      if (audioSample?.isBeatHit && this.beatCutEnabled) {
+        this.cameraDirector.triggerBeatCut();
       }
     }
 
@@ -1323,6 +1584,19 @@ export class SceneManager {
     }
     if (this._activeProceduralStage?.update) {
       this._activeProceduralStage.update(this.elapsed);
+    }
+    if (this.activeSceneId === 'pro_lighting_studio' && this.proStudioInstance) {
+      if (reactiveActive && audioTargets?.studioLights) {
+        this.proStudioInstance.applyAudioPulse?.(
+          audioSample,
+          this.elapsed,
+          Boolean(audioTargets.colorShift)
+        );
+        this._wasProStudioAudioModulated = true;
+      } else if (this._wasProStudioAudioModulated) {
+        this.proStudioInstance.applyAudioPulse?.(null);
+        this._wasProStudioAudioModulated = false;
+      }
     }
     if (
       this.activeSceneId === 'pro_lighting_studio' &&
@@ -1350,16 +1624,30 @@ export class SceneManager {
     const showGroundShadows = this.activeSceneId !== 'cloud_deck' && !isPlaneAirborne;
     this.enhancer?.setGroundContactVisible?.(showGroundShadows, 0.34);
 
-    // 5. Update Studio Lighting Rig
-    this.lightingRig.update(dt, this.elapsed, this.vehicleDynamics.state.wheelSpin);
+    // 5. Update Studio Lighting Rig & AtmosphereSystem
+    this.lightingRig.update(
+      dt,
+      this.elapsed,
+      this.vehicleDynamics.state.wheelSpin,
+      reactiveActive ? audioSample : null,
+      audioTargets
+    );
 
-    // 6. Update Vehicle & Plane Live Dynamics
+    // 6. Update Vehicle & Plane Live Dynamics + Audio-Reactive Lights/Suspension
+    if (reactiveActive && audioTargets?.vehicleLights) {
+      this.enhancer.applyAudioPulse(audioSample);
+    } else {
+      this.enhancer.resetAudioPulse();
+    }
+
     this.vehicleDynamics.update(
       dt,
       this.elapsed,
       null,
       this.activeSceneId,
-      this.vehicleController.speed
+      this.vehicleController.speed,
+      reactiveActive ? audioSample : null,
+      audioTargets
     );
 
     // 7. Update Cinematography Camera Director (locked to movable subjectHolder!)
@@ -1380,7 +1668,15 @@ export class SceneManager {
       }
     }
 
-    // 8. Render with AAA Post-Processing Pipeline (Linear-HDR Bokeh -> Bloom -> ACES -> Film Grade)
+    // 7c. Reactive Bloom & Optical Cinema Lens Flare Occlusion Pass
+    if (reactiveActive && audioTargets?.atmosphere) {
+      this.pipeline.setBloom(this.baseBloomStrength + audioSample.bassPulse * 0.14);
+    } else {
+      this.pipeline.setBloom(this.baseBloomStrength);
+    }
+    this._updateLensFlare(dt, reactiveActive ? audioSample : null);
+
+    // 8. Render with AAA Post-Processing Pipeline (Linear-HDR Bokeh -> Bloom -> Lens Flare -> ACES -> Film Grade)
     this.pipeline.render(dt);
 
     // 9. Capture frame into Social Media Video Exporter if recording (gizmo guaranteed hidden!)
@@ -1402,6 +1698,7 @@ export class SceneManager {
         this.canvas.removeEventListener('webglcontextrestored', this._onContextRestored);
       }
     }
+    this.lightingRig?.dispose?.();
     this.pipeline.dispose();
     this.vehicleController.dispose();
     this.renderer.dispose();

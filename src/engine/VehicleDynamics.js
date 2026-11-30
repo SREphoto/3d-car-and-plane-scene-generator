@@ -115,7 +115,7 @@ export class VehicleDynamics {
     this.state = { ...this.state, ...partial };
   }
 
-  update(dt, elapsed, roadTexture, activeSceneId, driveSpeed = 0) {
+  update(dt, elapsed, roadTexture, activeSceneId, driveSpeed = 0, audioFrame = null, audioTargets = null) {
     const s = this.state;
     const isPlane = this.currentMode === 'planes';
     const isPart = this.currentMode === 'parts';
@@ -126,12 +126,27 @@ export class VehicleDynamics {
       this.fxGroup.quaternion.copy(this.subjectHolder.quaternion);
     }
 
-    // 1. Headlights & Taillights visibility (automotive only; no synthetic plane lights)
+    // 1. Headlights & Taillights visibility & music-reactive strobe (automotive only)
     const showCarLights = s.headlightsOn && !isPlane && !isPart;
     this.headlightL.visible = showCarLights;
     this.headlightR.visible = showCarLights;
     this.taillightL.visible = showCarLights;
     this.taillightR.visible = showCarLights;
+
+    if (showCarLights && audioFrame && audioTargets?.vehicleLights) {
+      const sub = audioFrame.subBass || 0;
+      const treb = audioFrame.treble || 0;
+      const beat = audioFrame.beatImpulse || 0;
+      this.headlightL.intensity = 3.4 + treb * 2.2 + beat * 2.6;
+      this.headlightR.intensity = this.headlightL.intensity;
+      this.taillightL.intensity = 0.75 + sub * 1.6 + beat * 1.8;
+      this.taillightR.intensity = this.taillightL.intensity;
+    } else {
+      this.headlightL.intensity = 3.4;
+      this.headlightR.intensity = 3.4;
+      this.taillightL.intensity = 0.75;
+      this.taillightR.intensity = 0.75;
+    }
 
     // 2. Road texture scroll + hub-centered wheel spin
     if (s.wheelSpin && roadTexture && activeSceneId === 'outdoor_world') {
@@ -144,18 +159,32 @@ export class VehicleDynamics {
       }
     }
 
-    // 3. Gentle Plane Airborne Banking & Pitch Dynamics (subtle, composed movement)
+    // 3. Gentle Plane Airborne Banking & Pitch Dynamics + Optional Sub-Bass Suspension Bounce
     const isAirborne =
       activeSceneId === 'cloud_deck' ||
       (this.subjectHolder && this.subjectHolder.position.y > 0.25);
+    const reactiveSusp = Boolean(audioFrame && audioTargets?.suspension);
     if (this.subjectRoot) {
       if (isPlane && s.planeBanking && isAirborne) {
-        const roll = Math.sin(elapsed * 0.52) * 0.042;
+        let roll = Math.sin(elapsed * 0.52) * 0.042;
         const pitch = Math.sin(elapsed * 0.38) * 0.014 + 0.018;
-        const bobY = (activeSceneId === 'cloud_deck' ? 1.5 : 0.28) + Math.sin(elapsed * 0.68) * 0.075;
+        let bobY = (activeSceneId === 'cloud_deck' ? 1.5 : 0.28) + Math.sin(elapsed * 0.68) * 0.075;
+        if (reactiveSusp) {
+          roll += Math.sin(elapsed * 3.2) * (audioFrame.mid || 0) * 0.025;
+          bobY += (audioFrame.subBass || 0) * 0.14;
+        }
         this.subjectRoot.rotation.z = roll;
         this.subjectRoot.rotation.x = pitch;
         this.subjectRoot.position.y = bobY;
+        this.lightsRig.rotation.copy(this.subjectRoot.rotation);
+        this.lightsRig.position.copy(this.subjectRoot.position);
+      } else if (!isPlane && !isPart && reactiveSusp) {
+        const sub = audioFrame.subBass || 0;
+        const mid = audioFrame.mid || 0;
+        const beat = audioFrame.beatImpulse || 0;
+        this.subjectRoot.position.y = sub * 0.038 + beat * 0.024;
+        this.subjectRoot.rotation.x = -beat * 0.016;
+        this.subjectRoot.rotation.z = Math.sin(elapsed * 4.5) * mid * 0.012;
         this.lightsRig.rotation.copy(this.subjectRoot.rotation);
         this.lightsRig.position.copy(this.subjectRoot.position);
       } else {
